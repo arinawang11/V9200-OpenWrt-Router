@@ -24,7 +24,7 @@ ZTE 官方手册里 V9200 是 5G BBU（基带单元）机框。机框里能插�
 
 **板载交换芯片是硬件交换。** Intel IES 是数据中心级的以太网交换硅片，不是靠 CPU 转发。21 个 netdev 都由它出，其中 `eth20` 是 100G 的 CPU 上联口，一直是 up 状态。芯片内部还有 8 个 10G 的 SoC 通道（`eth8`~`eth15`），开机就 PTP 同步，不对外暴露但可以用。
 
-面板口给的是 **2×10G SFP + 2×QSFP + 1×RJ45**。QSFP 那两个口测不出链路（需要 QSFP 跳线环回验证归属），但如果能跑起来就是 40G 级别。RJ45 那个也没测。能确认的只有 ETH1/ETH2 两个 SFP 口是 10G。
+面板业务口是 **2×SFP + 2×QSFP + 1×RJ45**。ETH1/ETH2 的 SFP 口实测可跑 10G；ETH5 的 RJ45 口在这台样机上作为 1GbE WAN 使用，见[真机验收记录](field-notes.md)。下表没有确认 QSFP 的一一对应关系。
 
 **QAT 加速卡是白送的。** Intel QAT c4xxx，128 个 VF。原厂拿来给 5G 做加解密，转软路由之后基本闲置。OpenWrt 的 `intel-qat` 包可以直接用，给 IPsec VPN 提速。
 
@@ -56,7 +56,7 @@ ZTE 官方手册里 V9200 是 5G BBU（基带单元）机框。机框里能插�
 | ETH1 (SFP) | `eth18` 或 `eth19`（10G） | 光纤环回点亮，PTP synced |
 | ETH2 (SFP) | `eth18` 或 `eth19`（10G） | 同上 |
 | ETH3 / ETH4 (QSFP) | 未确定 | 需要 QSFP 跳线环回才能测 |
-| ETH5 (RJ45) | 未确定 | 需要网线接入测试 |
+| ETH5 (RJ45) | `eth16`（1GbE） | 真机曾用作 WAN，后续 `wan100` 的父口 |
 | CLK | 不走以太网 | 时钟口（1PPS / 1588） |
 | GNSS | 不走以太网 | SMA 天线口 |
 
@@ -72,7 +72,7 @@ MAC 尾号 = IES 物理端口号 + 0x11。全部对得上 dmesg 的 rename 记�
 | 1 | `eth101` | 内部管理口（原 eth1） |
 | 2–7 | `eth2`–`eth7` | 面板候选：ETH3(QSFP) / ETH4(QSFP) / ETH5(RJ45) + 未引出口 |
 | 8–15 | `eth8`–`eth15` | SoC 内部 8×10G 通道，开机即 PTP synced |
-| 16 | `eth16` | 面板候选 |
+| 16 | `eth16` | 面板 ETH5（RJ45 业务口） |
 | 17 | `eth1`（LMT） | 面板 LMT 1G 电口（原 eth17） |
 | 18 | `eth18` | 面板 ETH1 SFP 10G |
 | 19 | `eth19` | 面板 ETH2 SFP 10G |

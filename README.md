@@ -6,6 +6,12 @@ I turned a ZTE V9200 base station into a router. This repo is what I learned doi
 
 The vendor kernel stays. No flashing, no repartitioning. OpenWrt runs in a Docker container on top of whatever ZTE shipped.
 
+## Latest check on the hardware
+
+**2026-11-28 17:43 UTC:** A read-only SSH session into OpenWrt 24.10.8 confirmed that `wan100@eth16` had carrier and an IPv4 `/32` address, the default route pointed to `tun0`, and `eth16.16` was absent. See the [field notes](docs/field-notes.md) for the live snapshot and the earlier VLAN 100 cold-boot and vendor workload tests.
+
+**The scripts in this repo are for the earlier VLAN 16 (`eth16.16`) experiment. Do not use them to overwrite the VLAN 100 deployment.** The write-up below describes that earlier setup.
+
 ## The hardware, because it's the real reason to bother
 
 I'm running this on a **VSWD1**, the switch board that sits in slot 1 of the V9200 chassis. ZTE calls the V9200 a 5G BBU; the VSW is the board that does the switching and control.
@@ -118,11 +124,9 @@ Two interfaces worth knowing about: `veth-ow` to `veth-ow-c` is the only path be
 
 The container has no procd. It's a bare rootfs, so there's no `service` anything. Everything is `nohup ... &`, and everything has to be restarted after a container rebuild. That's why `watchdog.sh` exists and why it does the same thing every 15 seconds instead of checking anything first. Every script involved is idempotent, so just running them again is the cheapest way to converge.
 
-## Getting it running
+## Reproducing the original VLAN 16 experiment
 
-This is a collection of deployment scripts and notes, not a ready-to-flash image. It assumes a running OpenWrt container, a configured LAN bridge, and at least one working NAT implementation (`natd` or the `nat.py` fallback). Neither implementation is included in this repo.
-
-Follow the [deployment guide](docs/deployment.md) to install the scripts and set your WAN and LAN values. Run `setup-host.sh` on the vendor host: it creates the WAN VLAN interface if needed and moves only that interface into the container, leaving its parent on the host. Then run `nat-up.sh`, [send a GARP](docs/deployment.md#send-garp), and test from a LAN client.
+The [historical deployment guide](docs/deployment.md) is for a separate test setup, not an upgrade path for `wan100`. It assumes a running OpenWrt container, a configured LAN bridge, and a compatible NAT implementation (`natd` or the `nat.py` fallback). Neither implementation is included in this repo.
 
 ## Docs
 
