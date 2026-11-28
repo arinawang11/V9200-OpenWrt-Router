@@ -2,154 +2,39 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-I turned a ZTE V9200 base station into a router. This repo is what I learned doing it, plus the scripts that ended up working.
+I use a ZTE V9200 as a router. I kept the original OS and kernel and ran OpenWrt in Docker, without flashing the board or changing the partitions. This repo is where I kept my notes and test scripts. It isn't a complete installer.
 
-The vendor kernel stays. No flashing, no repartitioning. OpenWrt runs in a Docker container on top of whatever ZTE shipped.
+## What this box is running
 
-## Latest check on the hardware
+On November 28, 2026 at 17:43 UTC, I logged into OpenWrt 24.10.8 over SSH from the LAN. `wan100@eth16` had a link and a `/32` IPv4 address. The default route went through `tun0`, and there was no `eth16.16` in the container.
 
-**2026-11-28 17:43 UTC:** A read-only SSH session into OpenWrt 24.10.8 confirmed that `wan100@eth16` had carrier and an IPv4 `/32` address, the default route pointed to `tun0`, and `eth16.16` was absent. See the [field notes](docs/field-notes.md) for the live snapshot and the earlier VLAN 100 cold-boot and vendor workload tests.
+The WAN cable goes into ETH5 on the VSWD1 board. That's `eth16` on this unit. The switch uses the vendor's VLAN 100, but `wan100` itself is a macvlan on `eth16`, not a Linux VLAN subinterface. The [field notes](docs/field-notes.md) have the full snapshot and the earlier cold-boot and internet connectivity tests. This SSH check was limited to the container; I didn't run a new internet connectivity test.
 
-**The scripts in this repo are for the earlier VLAN 16 (`eth16.16`) experiment. Do not use them to overwrite the VLAN 100 deployment.** The write-up below describes that earlier setup.
+**The scripts here are from the earlier VLAN 16 experiment. Don't use them to overwrite a working `wan100` setup.**
 
-## The hardware, because it's the real reason to bother
+## Why NAT runs in userspace
 
-I'm running this on a **VSWD1**, the switch board that sits in slot 1 of the V9200 chassis. ZTE calls the V9200 a 5G BBU; the VSW is the board that does the switching and control.
+The container shares the host kernel, which was built without `CONFIG_NETFILTER`. Installing firewall or NAT packages in OpenWrt doesn't change what the host kernel supports.
 
-What's actually in there:
+I ended up using `natd`. The kernel forwards packets from `br-lan` to `tun0`; `natd` reads them there, rewrites the source address and port, and sends them out on the WAN. On the way back it captures packets on the WAN, looks up the connection, and hands them back to the kernel through `tun0` for delivery to the LAN.
 
-- Intel Atom P5962B (Snow Ridge), **48 threads**
-- 16 GB RAM, 32 GB SSD, 2 GB boot flash
-- Intel Snow Ridge IES switching silicon, 21 netdevs hanging off it
-- An Intel QAT c4xxx crypto card with 128 VFs
-- 2×10G SFP, 2×QSFP, 1×RJ45 on the front panel
-- Dual power: 220V AC in slot 5, -48V DC in slot 13
+I started with a `/24` on the WAN. It worked briefly, then long-lived connections dropped and DNS got flaky. The `/24` added a connected route, which meant the kernel could accept some of the same incoming packets as `natd` and send a TCP reset when it found no matching socket. With a `/32` and the default route through `tun0`, strict reverse-path filtering on the WAN drops the kernel's copy. `natd` still gets its copy through `AF_PACKET`.
 
-So you're getting a carrier switch with a 48-thread server CPU attached, for whatever a decommissioned BBU costs. A J4125 mini PC has 4 cores. Even a decent x86 soft router box has 8 or 16. This has 48 threads on an architecture built for packet processing, plus an actual switching ASIC so the CPU isn't doing the forwarding. Sitting behind gigabit, the CPU barely notices.
+Two other things took some checking: putting a static address on the interface doesn't configure `natd`, and an upstream gateway can keep sending replies to the old MAC after a switch-over. The [natd notes](docs/natd-internals.md) cover the startup arguments and ARP handling.
 
-Some specifics worth knowing:
+## Hardware I tested
 
-**The switch chip is real hardware forwarding.** Intel IES, not CPU-emulated. `eth20` is its 100G uplink to the CPU and it's up from boot. There are also 8 internal 10G SoC channels (`eth8`–`eth15`) that PTP-sync at startup — not exposed on the panel, but they're there.
+My unit has a VSWD1 switch board in slot 1, with an Intel Atom P5962B, 16 GB of RAM, and a 32 GB SSD. I tested the ETH1 and ETH2 optical ports at 10G and used ETH5 as the gigabit WAN. I haven't pinned down the two QSFP ports individually.
 
-**The QAT card comes free.** ZTE uses the 128 VFs for 5G crypto. You won't. OpenWrt's `intel-qat` package works with it, so IPsec VPN gets hardware acceleration for nothing.
+The vendor kernel was `4.19.82-rt30-CGELV7.01.80B2-intel-axxia-standard`, with `ice_sw 0.15.0_rc5_33`. On a different board revision or firmware, check the interface renames in `dmesg` before copying any `eth` names. The [hardware notes](docs/hardware.md) also cover power, LEDs, serial, and the watchdog.
 
-**220V from a wall socket.** The chassis has both 220V AC and -48V DC power boards. Home use only needs the AC one. The -48V board sitting there with no light is normal, per the manual.
+## What's in this repo
 
-**Fans and PSU take care of themselves.** Fan speed is hardware-controlled, full speed on reboot as a fail-safe, no software path. The power board has its own MCU protection. Neither needs anything from OpenWrt.
+- [Field notes](docs/field-notes.md): the VLAN 100 setup, earlier tests, and read-only checks.
+- [Architecture](docs/architecture.md): what the host and container each do, and where packets go.
+- [natd notes](docs/natd-internals.md): the `/32` setup, static arguments, and ARP.
+- [VLAN 16 deployment](docs/deployment.md) and [troubleshooting](docs/troubleshooting.md): for reproducing the earlier `eth16.16` experiment only.
 
-But there are landmines:
+The test scripts assume an existing OpenWrt container, a LAN bridge, and a compatible NAT program. This repo doesn't ship `natd`, `nat.py`, vendor firmware, or the startup and switch configuration used on the live box. If you're trying this on another unit, back up the original partitions and adjust the example settings to match your wiring and network.
 
-**There's a watchdog that will reboot you.** EPLD at `0xFE0BF000`, kick it by writing 0/1 alternately to `0xC8` every 500 ms, timer at `0xC4` (bit0 = armed). **127 minutes without a kick and the machine resets.** ZTE's own `watchdogfeed` process is retired and not running. If you port this to bare OpenWrt you have to kick it yourself.
-
-**Don't touch the Marvell chip.** `01:00.0`, `11ab:c81f`. No kernel driver; `HWM.EXE` owns it through DPDK. I read its BAR with raw devmem once — it hung the bus and reset the whole machine. Only reachable through HWM's post-init mmap.
-
-**No serial port located.** UEFI runs on `console=ttyS4,115200` but the physical header isn't exposed. USB-C is host-only (no typec/ccg/ucsi controller in dmesg), and DBG/LMT is pure Ethernet (1000BASE-T on all 8 pins). Probably a pin header on the board itself. Which means you currently can't get into the BIOS setup screen.
-
-**No RTC battery.** The chip works, but time is lost on power loss. NTP fixes it.
-
-**GNSS needs an antenna you don't have.** `/dev/pps0` actually comes from `ptp0` on the switch chip, not the GNSS module. With a powered antenna plus gpsd and chrony you could get timing back.
-
-Full details in [docs/hardware.md](docs/hardware.md).
-
-## Why it's not just "install OpenWrt"
-
-The kernel is built without `CONFIG_NETFILTER`. That means no iptables, no nftables, no connection tracking, no NAT. Not disabled, not missing a module. Never compiled in. You cannot fix this without a new kernel, and there is no new kernel.
-
-So NAT has to happen in userspace. The kernel forwards packets, a process called `natd` rewrites them, and you spend a while convincing the two to cooperate.
-
-A few other things get in the way. `/proc/sys` is read-only inside the container, so sysctls have to be written from the host through `nsenter`. The container only has BusyBox `ip`, which can't create VLAN interfaces. The network cards are owned by ZTE middleware: `ice_sw` exposes 21 of them, and the Marvell chip is driven by `HWM.EXE` doing mmap directly, so Linux never sees it. And the LMT management port has a destination whitelist that only allows `192.254.1.16`.
-
-## The four things that cost me the most time
-
-### The WAN address has to be /32
-
-I set it to /24 first, like you would on any normal Linux box. It worked, then everything broke after a few minutes: long-lived connections died, DNS went intermittent, SSH sessions dropped.
-
-The reason is that /24 makes the kernel add a connected route for the whole subnet. Now the upstream gateway counts as directly reachable. When natd rewrites an inbound packet and injects it, the kernel also has its own copy from the packet tap, decides the source is reachable, finds no matching socket, and sends an RST.
-
-With /32 there's no connected route, so inbound packets fall through to the default route on tun0 and `rp_filter=1` throws away the kernel's copy before local delivery. The tap still sees it first, which is all natd needs.
-
-```sh
-# Inside the OpenWrt network namespace, on the WAN VLAN device:
-ip addr add 203.0.113.10/24 dev eth16.16   # this is the one that breaks
-ip addr add 203.0.113.10/32 dev eth16.16   # this is the one that works
-```
-
-You also have to drop `arp_ignore` to 1. The default of 2 means "only answer ARP if the target is inside one of my subnets", and a /32 address isn't inside any subnet, so the kernel stays silent.
-
-### natd has to go out through eth16.16, not eth16
-
-Sending from `eth16` looks correct and gets you nothing. The CPU port has `pvid=100`, so any untagged frame natd emits gets classified into VLAN 100. The panel port is in VLAN 16, so the packet never arrives. The tell is that `ethtool -S eth16` shows `TX_BCST` stuck at zero while `nat.log` shows packets being sent.
-
-Create a VLAN subinterface on the host, give natd that as its WAN interface, and the frames carry a tag that the panel port strips on the way out.
-
-```sh
-ip link add link eth16 name eth16.16 type vlan id 16
-```
-
-This has to happen on the host. The container's BusyBox `ip` doesn't support it.
-
-### Without --static-ip, natd silently drops everything
-
-I left the flag off once and spent an hour on DNS. natd falls back to DHCP client mode, never gets a lease, and ends up with `wan_ip == 0`. The main loop then takes every packet headed for the LAN, increments `st_lan_rx`, and throws it away. No error, no log line that stands out, and `ip addr` still shows the address you added manually.
-
-### natd never answers ARP requests
-
-It handles replies only. At the moment you cut over, the upstream gateway still has the old device's MAC cached, so inbound traffic goes nowhere. I lost about fifteen minutes to this before realising nothing was coming back.
-
-Send a [gratuitous ARP from the OpenWrt network namespace](docs/deployment.md#send-garp) right after switching. Running `arping` directly in the host namespace won't find `eth16.16` after it's been moved.
-
-Don't try to solve this with proxy_arp and a route to lo. That pulls the kernel into the inbound path and breaks the /32 arrangement above.
-
-## How the pieces fit
-
-```sh
-LAN clients
-   │  br-lan (192.168.10.1)
-   ▼
-kernel forwarding (no netfilter, forward only)
-   │  tun0 (169.254.255.1/30)
-   ▼
-natd (userspace NAT, AF_PACKET tap)
-   │  eth16.16 (VLAN 16, /32 address)
-   ▼
-upstream gateway
-```
-
-Outbound goes LAN, kernel forwards to tun0, natd reads from tun0, rewrites the source address and port, recomputes checksums, and injects on eth16.16. Inbound is the reverse: natd taps eth16.16, looks up the connection, restores the original destination, injects on tun0.
-
-The container runs with `--network none`. Interfaces are moved in by hand. It sounds awkward but it keeps the container from fighting ZTE's middleware over the network stack, and it means the host keeps its management IP.
-
-Two interfaces worth knowing about: `veth-ow` to `veth-ow-c` is the only path between container and host, and `mv-ow` is a macvlan on the LMT port that gives the container a management address.
-
-The container has no procd. It's a bare rootfs, so there's no `service` anything. Everything is `nohup ... &`, and everything has to be restarted after a container rebuild. That's why `watchdog.sh` exists and why it does the same thing every 15 seconds instead of checking anything first. Every script involved is idempotent, so just running them again is the cheapest way to converge.
-
-## Reproducing the original VLAN 16 experiment
-
-The [historical deployment guide](docs/deployment.md) is for a separate test setup, not an upgrade path for `wan100`. It assumes a running OpenWrt container, a configured LAN bridge, and a compatible NAT implementation (`natd` or the `nat.py` fallback). Neither implementation is included in this repo.
-
-## Docs
-
-- [docs/hardware.md](docs/hardware.md): ports, LEDs, cabling
-- [docs/architecture.md](docs/architecture.md): how the stack is laid out
-- [docs/natd-internals.md](docs/natd-internals.md): the long version of everything above
-- [docs/deployment.md](docs/deployment.md): step by step, plus rollback
-- [docs/troubleshooting.md](docs/troubleshooting.md): what breaks and how to tell what broke
-
-## Before you deploy
-
-Every IP, MAC and hostname in this repo is a placeholder. Replace them.
-
-The vendor OS is still there and still running. ZTE can still reach the device. If that's a problem for you, this whole approach is probably the wrong one.
-
-Back up the original partitions first.
-
-## Tested on
-
-ZTE VSWD1 switch board in a V9200 chassis (ZXRAN 5G BBU), kernel 4.19.82-rt30-CGELV7.01.80B2-intel-axxia-standard, `ice_sw 0.15.0_rc5_33`.
-
-Other board revisions or firmware versions may name the interfaces differently, take different `natd` arguments, or use a different watchdog offset. Check `dmesg` for the rename records before trusting any eth name in these docs.
-
-## License
-
-MIT, for the docs and scripts. Nothing here is ZTE's. There's no vendor binary, no firmware image, and no decompiled output.
+The docs and scripts are [MIT licensed](LICENSE).
