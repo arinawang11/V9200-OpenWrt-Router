@@ -6,9 +6,9 @@ I turned a ZTE V9200 base station into a router. This repo is what I learned doi
 
 The vendor kernel stays. No flashing, no repartitioning. OpenWrt runs in a Docker container on top of whatever ZTE shipped.
 
-## Last recorded state on the hardware
+## Latest check on the hardware
 
-**2026-11-04:** The WAN moved to the vendor's native VLAN 100. `natd` used `wan100`, a macvlan on `eth16`, and outbound connectivity passed after a cold boot. **2026-11-17:** After trimming the vendor workloads, only `openwrt` and `registry` were running, and outbound connectivity still passed. See the [field notes](docs/field-notes.md). This update did not verify the live device.
+**2026-11-28 17:43 UTC:** A read-only SSH session into OpenWrt 24.10.8 confirmed that `wan100@eth16` had carrier and an IPv4 `/32` address, the default route pointed to `tun0`, and `eth16.16` was absent. See the [field notes](docs/field-notes.md) for the live snapshot and the earlier VLAN 100 cold-boot and vendor workload tests.
 
 **The scripts in this repo are for the earlier VLAN 16 (`eth16.16`) experiment. Do not use them to overwrite the VLAN 100 deployment.** The write-up below describes that earlier setup.
 
