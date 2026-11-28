@@ -1,6 +1,6 @@
 #!/bin/sh
 # 宿主侧: 为容器重建网络通道 (幂等, 可反复执行)
-# 用法: sh setup-host.sh [容器名, 默认 openwrt]
+# 用法: CONTAINER=openwrt sh setup-host.sh（默认 openwrt）
 #
 # 通道一: veth 控制通道  <VETH_HOST>/30 <-- veth --> <VETH_CONT>/30
 #         容器是 --network none, 这是它访问宿主服务的唯一路径
@@ -25,20 +25,32 @@ LMT_MAC=${LMT_MAC:-40:00:c0:fe:01:11}
 LAN_CIDR=${LAN_CIDR:-192.168.10.0/24}
 FAIL=0
 
+# 不接受裸父口名，避免误把宿主物理口移入容器。
+case "$WAN_IF" in
+    ?*.?*)
+        case "$WAN_VID" in *[!0-9]*) WAN_VID= ;; esac ;;
+    *) WAN_VID= ;;
+esac
+if [ -z "$WAN_VID" ]; then
+    echo "错误: WAN_IF 必须使用 父口.VLAN_ID 格式（如 eth16.16）" >&2
+    exit 1
+fi
+
 PID=$(docker inspect -f '{{.State.Pid}}' "$NAME" 2>/dev/null || echo 0)
 if [ "$PID" = "0" ] || [ -z "$PID" ]; then
     echo "错误: 容器 $NAME 未运行" >&2
     exit 1
 fi
 
-# ---- 通道零: VLAN 子接口必须在宿主建（容器内 BusyBox ip 不支持）----
-if ip link show "$WAN_IF" >/dev/null 2>&1; then
-    echo "$WAN_IF 已存在"
-else
-    ip link add link "$WAN_PARENT" name "$WAN_IF" type vlan id "$WAN_VID"
-    echo "$WAN_IF 已创建 (父口 $WAN_PARENT, vid $WAN_VID)"
+# ---- 通道零: VLAN 子接口必须在宿主建，再移入容器；父口留在宿主 ----
+if ! docker exec "$NAME" ip link show "$WAN_IF" >/dev/null 2>&1; then
+    if ! ip link show "$WAN_IF" >/dev/null 2>&1; then
+        ip link add link "$WAN_PARENT" name "$WAN_IF" type vlan id "$WAN_VID"
+    fi
+    ip link set "$WAN_IF" netns "$PID"
 fi
-ip link set "$WAN_IF" up
+docker exec "$NAME" ip link set "$WAN_IF" up
+echo "$WAN_IF 已就绪 (父口 $WAN_PARENT, vid $WAN_VID)"
 
 # ---- 通道一: veth (幂等) ----
 if ip link show veth-ow >/dev/null 2>&1 && \
