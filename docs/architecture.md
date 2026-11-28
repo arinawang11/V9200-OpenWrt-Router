@@ -27,7 +27,7 @@
 
 直接给容器 `--network host` 会与厂商中间件抢网络栈。用 `--network none` + 手动移入接口，隔离干净：
 
-- 容器重启后 netns 销毁，物理口自动退回宿主 → watchdog 重新移入
+- 容器网络命名空间销毁后，物理 LAN 口退回宿主；watchdog 调用 `setup-host.sh` 重新移入口，并按需重建、迁移 WAN VLAN 子接口。WAN 父口始终留在宿主
 - 宿主持有 LMT 管理 IP 不受影响
 
 ## 数据面

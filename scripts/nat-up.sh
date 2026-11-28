@@ -72,7 +72,7 @@ fi
 
 # ---- WAN 口存在性
 if ! $NS ip link show "$WAN_IF" >/dev/null 2>&1; then
-    echo "容器内无 $WAN_IF（宿主是否已创建 VLAN 子接口？见 docs/deployment.md）"
+    echo "容器内无 $WAN_IF（先在宿主执行 setup-host.sh；见 docs/deployment.md）" >&2
     exit 1
 fi
 

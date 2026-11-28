@@ -117,12 +117,7 @@ natd 的 ARP 处理只针对 **reply**。所以：
 - 它不会替 LAN 客户端应答上游的 ARP 请求 → 上游需要静态路由或它自己发 ARP
 - 切换瞬间上游网关的 ARP 缓存仍指向旧设备 → **入向黑洞**
 
-**必须手动发 GARP**：
-
-```sh
-# 在宿主执行，切换后立刻
-arping -U -c 3 -I eth16.16 -s 203.0.113.10 203.0.113.1
-```
+切换后[从 OpenWrt 网络命名空间发 GARP](deployment.md#send-garp)。宿主通过 `nsenter` 进入这个网络命名空间，才能在已移入容器的 WAN VLAN 接口上发包。
 
 不要用 `proxy_arp + ip route add <ip>/32 dev lo`，那会把内核拖进入向路径，破坏 `/32` 方案。
 

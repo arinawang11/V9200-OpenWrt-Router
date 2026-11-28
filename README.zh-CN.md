@@ -64,8 +64,9 @@
 配成 /32 就没有 connected 路由，入向包全部落到 tun0 的默认路由上，`rp_filter=1` 会在本地投递前把内核那份丢掉。而抓包点在此之前就已经拿到了副本，natd 要的正是这个。
 
 ```sh
-ip addr add 203.0.113.10/24 dev eth16   # 这条会出问题
-ip addr add 203.0.113.10/32 dev eth16   # 这条能用
+# 在 OpenWrt 网络命名空间里操作 WAN VLAN 子接口：
+ip addr add 203.0.113.10/24 dev eth16.16   # 这条会出问题
+ip addr add 203.0.113.10/32 dev eth16.16   # 这条能用
 ```
 
 还得把 `arp_ignore` 降到 1。默认值是 2，意思是"只有目标地址落在我的某个子网里才回 ARP"，而 /32 地址不属于任何子网，内核就一声不吭。
@@ -90,11 +91,7 @@ ip link add link eth16 name eth16.16 type vlan id 16
 
 它只处理 reply。切换那一刻，上游网关缓存里还留着旧设备的 MAC，入向流量就这么没了。我在这上面丢了十几分钟，才意识到是根本没有东西回来。
 
-切换完立刻发一个免费 ARP：
-
-```sh
-arping -U -c 3 -I eth16.16 -s 203.0.113.10 203.0.113.1
-```
+切换完立刻[在 OpenWrt 网络命名空间里发一组免费 ARP](docs/deployment.md#send-garp)。`eth16.16` 已经移入容器，直接在宿主网络命名空间里运行 `arping` 找不到它。
 
 别想着用 proxy_arp 加一条到 lo 的路由解决。那会把内核拖进入向路径，把上面那套 /32 的东西全搞坏。
 
@@ -123,27 +120,9 @@ natd（用户态 NAT，AF_PACKET 抓包）
 
 ## 跑起来
 
-完整版在 [docs/deployment.md](docs/deployment.md)。简版：
+这里提供的是部署脚本和实测记录，不是可刷写镜像。开始前要有正在运行的 OpenWrt 容器、已配置的 LAN 网桥，以及一套可用的 NAT 实现（`natd` 或备用的 `nat.py`）。仓库不提供这两个程序。
 
-```sh
-# 宿主：建 VLAN 接口
-ip link add link eth16 name eth16.16 type vlan id 16
-ip link set eth16.16 up
-
-# 脚本拷进 volume
-cp scripts/*.sh /var/lib/docker/volumes/openwrt-data/_data/bin/
-
-# 你自己的网络配这里
-cp configs/v9200.env.example configs/v9200.env
-vi configs/v9200.env
-
-# 拉起
-set -a; . configs/v9200.env; set +a
-sh scripts/setup-host.sh
-sh scripts/nat-up.sh
-```
-
-然后记得发 GARP。这个不是可选项。
+按[部署指南](docs/deployment.md)安装脚本并填写 WAN、LAN 配置。先在原厂宿主执行 `setup-host.sh`：它按需创建 WAN VLAN 子接口，只把子接口移入容器，父口留在宿主。再运行 `nat-up.sh`，[发 GARP](docs/deployment.md#send-garp)，最后从 LAN 客户端验证。
 
 ## 文档
 

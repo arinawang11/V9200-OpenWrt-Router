@@ -7,7 +7,7 @@
 ```sh
 # 层 1: WAN 口有没有地址
 docker exec openwrt ip addr show eth16.16
-# 无 inet → 步骤 1/3 没做或失败
+# 无 inet → 核对部署步骤 2 的 setup-host.sh / nat-up.sh 输出
 
 # 层 2: 地址是不是 /32
 # 不是 /32 → rp_filter 会放行，内核回 RST
@@ -17,9 +17,8 @@ docker exec openwrt ip route
 # 期望有: default dev tun0
 # 若出现: <WAN>/24 dev eth16.16 → 致命，改 /32
 
-# 层 4: natd 活着没
-docker exec openwrt cat /data/logs/nat.pid
-docker exec openwrt kill -0 $(cat /data/logs/nat.pid) && echo alive
+# 层 4: 在宿主检查 NAT 进程（先加载 v9200.env）
+kill -0 "$(cat "$DATA/logs/nat.pid")" && echo alive
 ```
 
 ## 症状 → 原因
@@ -58,14 +57,7 @@ tail -20 $DATA/logs/nat.log
 
 ### 入向完全不通，出向正常
 
-**原因**：没发 GARP。上游网关 ARP 缓存指向旧设备。
-
-```sh
-arping -U -c 3 -I eth16.16 -s "$WAN_IP" "$WAN_GW"
-
-# 确认上游能回
-tcpdump -i eth16.16 arp
-```
+如果刚切换设备，上游网关可能仍缓存旧设备的 MAC。按[部署指南](deployment.md#send-garp)在容器的网络命名空间里发 GARP，必要时在同一命名空间里抓 `eth16.16` 的 ARP 包。
 
 ### 出向 `TX_BCST=0`，但 `nat.log` 有 `lan_tx` 增长
 
@@ -82,16 +74,7 @@ ethtool -S eth16 | grep -E 'tx_(bcst|mcst|ucst)'
 
 ### `容器内无 eth16.16`
 
-```sh
-# 宿主侧确认
-ip link show eth16.16
-# 不存在 → 宿主编
-ip link add link eth16 name eth16.16 type vlan id 16
-ip link set eth16.16 up
-
-# 存在但容器内没有 → 没移入
-ip link set eth16.16 netns $(docker inspect -f '{{.State.Pid}}' openwrt)
-```
+先在宿主加载 `v9200.env`，确认容器正在运行、WAN 父口存在，再执行 `sh "$DATA/bin/setup-host.sh"`。这个脚本会创建或复用子接口，将其移入容器并启用。用 `docker exec openwrt ip link show eth16.16` 确认；迁移成功后宿主上找不到子接口是正常的。
 
 ### 容器重启后全部失效
 
@@ -146,10 +129,4 @@ tail -f $DATA/logs/dnsmasq.log      # DHCP/DNS
 
 ## 应急回滚
 
-```sh
-kill $(cat $DATA/logs/nat.pid) 2>/dev/null
-docker exec openwrt ip addr del "$WAN_IP/32" dev eth16.16 2>/dev/null
-ip link del eth16.16 2>/dev/null
-```
-
-然后让原设备接管。
+按[部署指南的回滚步骤](deployment.md#回滚)先停软件守护，再停 NAT、从 WAN VLAN 所在的网络命名空间删除子接口，并让旧设备接管。

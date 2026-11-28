@@ -64,8 +64,9 @@ The reason is that /24 makes the kernel add a connected route for the whole subn
 With /32 there's no connected route, so inbound packets fall through to the default route on tun0 and `rp_filter=1` throws away the kernel's copy before local delivery. The tap still sees it first, which is all natd needs.
 
 ```sh
-ip addr add 203.0.113.10/24 dev eth16   # this is the one that breaks
-ip addr add 203.0.113.10/32 dev eth16   # this is the one that works
+# Inside the OpenWrt network namespace, on the WAN VLAN device:
+ip addr add 203.0.113.10/24 dev eth16.16   # this is the one that breaks
+ip addr add 203.0.113.10/32 dev eth16.16   # this is the one that works
 ```
 
 You also have to drop `arp_ignore` to 1. The default of 2 means "only answer ARP if the target is inside one of my subnets", and a /32 address isn't inside any subnet, so the kernel stays silent.
@@ -90,11 +91,7 @@ I left the flag off once and spent an hour on DNS. natd falls back to DHCP clien
 
 It handles replies only. At the moment you cut over, the upstream gateway still has the old device's MAC cached, so inbound traffic goes nowhere. I lost about fifteen minutes to this before realising nothing was coming back.
 
-Send a gratuitous ARP right after switching:
-
-```sh
-arping -U -c 3 -I eth16.16 -s 203.0.113.10 203.0.113.1
-```
+Send a [gratuitous ARP from the OpenWrt network namespace](docs/deployment.md#send-garp) right after switching. Running `arping` directly in the host namespace won't find `eth16.16` after it's been moved.
 
 Don't try to solve this with proxy_arp and a route to lo. That pulls the kernel into the inbound path and breaks the /32 arrangement above.
 
@@ -123,27 +120,9 @@ The container has no procd. It's a bare rootfs, so there's no `service` anything
 
 ## Getting it running
 
-The full version is in [docs/deployment.md](docs/deployment.md). The short version:
+This is a collection of deployment scripts and notes, not a ready-to-flash image. It assumes a running OpenWrt container, a configured LAN bridge, and at least one working NAT implementation (`natd` or the `nat.py` fallback). Neither implementation is included in this repo.
 
-```sh
-# host: create the VLAN interface
-ip link add link eth16 name eth16.16 type vlan id 16
-ip link set eth16.16 up
-
-# copy scripts into the volume
-cp scripts/*.sh /var/lib/docker/volumes/openwrt-data/_data/bin/
-
-# your network goes here
-cp configs/v9200.env.example configs/v9200.env
-vi configs/v9200.env
-
-# bring it up
-set -a; . configs/v9200.env; set +a
-sh scripts/setup-host.sh
-sh scripts/nat-up.sh
-```
-
-Then send the GARP. I mean it.
+Follow the [deployment guide](docs/deployment.md) to install the scripts and set your WAN and LAN values. Run `setup-host.sh` on the vendor host: it creates the WAN VLAN interface if needed and moves only that interface into the container, leaving its parent on the host. Then run `nat-up.sh`, [send a GARP](docs/deployment.md#send-garp), and test from a LAN client.
 
 ## Docs
 
