@@ -1,117 +1,50 @@
-# 硬件
+# 硬件与端口剖析（ZXRAN V9200 / VSWD1）
 
-适配的板卡是 **VSWD1**，装在 ZXRAN V9200 机框的槽位 1 上。
+适配的主控交换板为 **VSWD1**，安装在 ZTE ZXRAN V9200 2U 5G BBU 机框的槽位 1。
 
-ZTE 官方手册里 V9200 是 5G BBU（基带单元）机框。机框里能插的板子：VSW 是交换板，VBP 是基带板，VEM 是环境监控板，VPDc1 是电源分配板，VFC1 是风扇模块。我们要用的就是 VSW 这块，具体型号 VSWD1。
+## 1. VSWD1 核心硬件规格
 
-## 插在槽位 1 上的这台，硬件是这样的
-
-| | |
-|---|---|
-| CPU | Intel Atom P5962B（Snow Ridge），48 线程 |
-| 内存 | 16 GB |
-| 存储 | 32 GB SSD + 2 GB boot flash |
-| 交换芯片 | Intel Snow Ridge IES（PCI `0000:ec:00.0`） |
-| 加速卡 | Intel QAT c4xxx（`0000:f4:00.0`） |
-| 协处理器 | Marvell（`0000:01:00.0`），无内核驱动 |
-| 看门狗 | EPLD MMIO `0xFE0BF000` |
-| SPI flash | MX25L25635E 32 MB |
-| 整机功耗 | 估 40–80 W |
-
-## 为什么这台机器当软路由挺香
-
-**48 线程跑防火墙，性能不是瓶颈。** 普通软路由要么是家用小盒子（J4125 之类 4 核），要么是 x86 小主机（8~16 核）。这颗 Snow Ridge 是 48 线程，专门为网络负载设计的架构。跑满一个千兆对它是浪费。
-
-**板载交换芯片是硬件交换。** Intel IES 是数据中心级的以太网交换硅片，不是靠 CPU 转发。21 个 netdev 都由它出，其中 `eth20` 是 100G 的 CPU 上联口，一直是 up 状态。芯片内部还有 8 个 10G 的 SoC 通道（`eth8`~`eth15`），开机就 PTP 同步，不对外暴露但可以用。
-
-面板业务口是 **2×SFP + 2×QSFP + 1×RJ45**。ETH1/ETH2 的 SFP 口实测可跑 10G；ETH5 的 RJ45 口在这台样机上作为 1GbE WAN 使用，见[真机验收记录](field-notes.md)。下表没有确认 QSFP 的一一对应关系。
-
-**QAT 加速卡是白送的。** Intel QAT c4xxx，128 个 VF。原厂拿来给 5G 做加解密，转软路由之后基本闲置。OpenWrt 的 `intel-qat` 包可以直接用，给 IPsec VPN 提速。
-
-**220V 家用插座直插。** 机框是双模供电设计：槽位 5 是 220V 交流板，槽位 13 是 -48V 直流板。家用只用 220V 那块就行，-48V 那块在位空载不亮灯是官方定义，不是故障。
-
-**风扇和电源都不用管。** 风扇硬件自控温，重启时 fail-safe 全速转，没有软件控制路径。电源板 MCU 自保护。这两个都不需要你在 OpenWrt 里做任何事。
-
-**16GB 内存 + 32GB SSD 装什么都够。** 除了跑 OpenWrt 容器，还能塞一堆 sidecar。
-
-## 但有几个坑要知道
-
-**看门狗会杀你。** EPLD `0xFE0BF000`，喂狗方式是往 `0xC8` 交替写 0/1，每 500 ms 一次，定时器在 `0xC4`（bit0 = armed）。**127 分钟没人喂就复位整机**。原厂的 `watchdogfeed` 进程退役后没在跑，所以你得自己喂。转 OpenWrt 的话必须内置这个逻辑。
-
-**GNSS 没天线就废了。** 面板 GNSS 是 SMA 口，没天线收不到星。`/dev/pps0` 的源其实是 `ptp0`（交换芯片的 PTP），跟 GNSS 模块没关系。想恢复授时要配有源天线 + gpsd + chrony。
-
-**RTC 电池没电。** 芯片是好的，断电就丢时间，运行期间正常。给 OpenWrt 配个 NTP 客户端就行。
-
-**Marvell 那颗芯片不能碰。** `01:00.0`，`11ab:c81f`，内核无驱动，由 `HWM.EXE` 用 DPDK 用户态独占。**裸 devmem 读它的 BAR 会挂总线导致整机崩溃**，我实测过，机器直接复位。只能通过 HWM 初始化之后的 mmap 访问。
-
-**串口没找到。** UEFI 走 `console=ttyS4,115200`（TI16750 @ `0000:00:1a.0`），但物理出口没定位。USB-C 是纯 host 口（dmesg 里没有任何 typec/ccg/ucsi 控制器），DBG/LMT 是纯网口（1000BASE-T 占满 8 针）。最可能是 VSW 板上的排针，得拆机看。BIOS 设置界面需要串口接入，所以现在进不去。
-
-## 面板端口
-
-丝印顺序：`ETH1(SFP) ETH2(SFP) ETH3(QSFP) ETH4(QSFP) ETH5(RJ45) DBG/LMT(RJ45) CLK(RJ45) GNSS(SMA) USB-C`
-
-| 面板口 | 内核接口 | 实测情况 |
+| 组件 | 实测规格 | 说明 |
 |---|---|---|
-| DBG/LMT | `eth1`（1G 铜口，纯以太网） | SSH 可用。DBG 和 LMT 是两个逻辑通道复用同一物理口，不是串口 |
-| ETH1 (SFP) | `eth18` 或 `eth19`（10G） | 光纤环回点亮，PTP synced |
-| ETH2 (SFP) | `eth18` 或 `eth19`（10G） | 同上 |
-| ETH3 / ETH4 (QSFP) | 未确定 | 需要 QSFP 跳线环回才能测 |
-| ETH5 (RJ45) | `eth16`（1GbE） | 真机曾用作 WAN，后续 `wan100` 的父口 |
-| CLK | 不走以太网 | 时钟口（1PPS / 1588） |
-| GNSS | 不走以太网 | SMA 天线口 |
+| CPU | Intel Atom P5962B（Snow Ridge） | 24C / 48T（部分核被原厂预留隔离，非隔离核可锁 `performance` 2.2GHz） |
+| 内存 | 16 GB（可用约 15.2 GB） | 跑 OpenWrt + 守护 + Web UI + 威胁情报后仅占 ~45% |
+| 存储 | 32 GB M.2 SATA SSD（`TS32GMTS400I`）+ 2 GB USB DOM Flash | `/data` 约 29.2 GB；`/mnt/flash` 位于 DOM 分区，须控制写放大 |
+| 交换芯片 | Intel Snow Ridge IES（PCI `0000:ec:00.0`）+ Marvell 98DX8332 类交换芯片 | `ice_sw 0.15.0_rc5_33` 驱动，由 `HWM.EXE` 经 ushell 管辖物理交换面 |
+| 加密加速 | Intel QAT `c4xxx`（`0000:f4:00.0`） | 128 个 VF，可配合 VPN / TLS 卸载 |
+| 授时硬件 | 板载 u-blox M8 GNSS + OCXO + `ptp0` | 接有源 SMA 天线后可作离线 Stratum-1 NTP 源 |
+| 硬件看门狗 | EPLD MMIO `0xFE0BF000` | 往 `0xC8` 交替写 0/1 喂狗，127 分钟不喂触发整机硬复位 |
+| 整机功耗 | 实测约 95–100 W（单插 VSWD1 + 交流电源模块） | 220V AC 直插（槽位 5 VPM），风扇由机框自主温控 |
 
-`eth1`~`eth20`、`eth100`、`eth101` 全在 Snow Ridge IES 交换芯片上，由 `ice_sw` 驱动管。面板只引出了 6 个业务口，其余是芯片内部口和背板互联。
+## 2. 前面板完整端口映射（已实机核实）
 
-## 接口名是怎么来的
+按前面板丝印从左到右排列：`ETH1(SFP28) · ETH2(SFP28) · ETH3(QSFP28) · ETH4(QSFP28) · ETH5(RJ45) · DBG/LMT(RJ45) · CLK(RJ45) · GNSS(SMA) · USB-C`
 
-MAC 尾号 = IES 物理端口号 + 0x11。全部对得上 dmesg 的 rename 记录。
+| 面板丝印 | 物理形态 | 速率 | 交换机逻辑口 (`lgport`) | 芯片 Block | Linux 接口 | 本方案角色 |
+|---|---|---|---|---|---|---|
+| **ETH1** | SFP28 | 25G / 10G | `10` (`ABIS1_0`) | `(0,0,19)` | `eth19` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH2** | SFP28 | 25G / 10G | `20` (`ABIS2_0`) | `(0,0,18)` | `eth18` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH3** | QSFP28 | 100G | `30` (`ABIS3_0`) | `(0,0,7)` | `eth7` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH4** | QSFP28 | 100G | `40` (`ABIS4_0`) | `(0,0,0)` | `eth100` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH5** | RJ45 | 1G | `50` (`ABIS5_0`) | `(0,0,16)` | `eth16` → `wan100` | **WAN 上行**（macvlan，与 LAN 双向隔离） |
+| **DBG/LMT** | RJ45 | 1G | `0` (`DEBUG`) | — | `eth1` → `eth0`/`mv-ow` | **带外管理口**（原厂 `192.254.1.16`） |
+| **GNSS** | SMA | — | — | — | `gnsssvinfo.txt` + `ptp0` | 外接有源天线授时 |
+| **USB-C** | USB 3.0 | — | — | — | 纯 Host 口 | 宿主可挂载外部 U 盘/存储 |
 
-| IES Port | 接口 | 角色 |
-|---|---|---|
-| 0 | `eth100` | 内部管理口（原 eth0） |
-| 1 | `eth101` | 内部管理口（原 eth1） |
-| 2–7 | `eth2`–`eth7` | 面板候选：ETH3(QSFP) / ETH4(QSFP) / ETH5(RJ45) + 未引出口 |
-| 8–15 | `eth8`–`eth15` | SoC 内部 8×10G 通道，开机即 PTP synced |
-| 16 | `eth16` | 面板 ETH5（RJ45 业务口） |
-| 17 | `eth1`（LMT） | 面板 LMT 1G 电口（原 eth17） |
-| 18 | `eth18` | 面板 ETH1 SFP 10G |
-| 19 | `eth19` | 面板 ETH2 SFP 10G |
-| 20 | `eth20` | **100G CPU 上联口**，内部，不对外 |
+> **跨批次提示**：`eth` 编号与 MAC 尾号（IES 端口号 + `0x11`）由板载驱动按固件版本命名。在另一台设备上部署前，请务必通过 `dmesg` 和 `ushell` 核实本机端口映射。
 
-BSP 端口表里 `0 = DEBUG(LMT)`，`10/20/30/40/50 = ABIS1_0 ~ ABIS5_0`，对应 ETH1~ETH5 的前传接口。
+## 3. 25G / 100G 端口架构与性能边界
 
-注意：`eth0` 和 `eth200` 挂在 `eth1` 上是 **macvlan 接口（bridge 模式）**，不是 802.1Q VLAN。`ip -d link` 可以看到。管理 IP `192.254.1.16/16` 配在 `eth0:1` 上。
+很多玩家好奇“面板上有 25G 和 100G 口，当软路由能不能跑满 25G/100G 双向 NAT？”结论分两层：
+- **端口间二层硬件交换（ETH1–ETH4 之间）**：开启 ASIC 硬件 egress 矩阵后，东西向流量直接在交换芯片内线速转发，不经过 CPU，可逼近端口物理速率。
+- **跨三层 / 用户态 NAT 转发（经 CPU0 → `tun0` → `natd`）**：
+  - 原厂基站中，100G QSFP28 口用于前传/回传或基站间高速互联，原厂数据面通过 **DPDK / 硬件卸载** 绕过 Linux 内核协议栈。
+  - 在当前无 `CONFIG_NETFILTER` 的容器架构下，三层 NAT 流量需经过 `AF_PACKET` + `tun0`：C 版 `natd` 单核处理能力可轻松跑满千兆甚至数 Gbps，但受限于单 `tun0` 队列与用户态拷贝开销，**不可能靠通用软路由路径跑满 25G/100G 线速三层 NAT**。
+  - 把 `ETH1–ETH4` 做成硬件直通 LAN、千兆/万兆出口走三层 NAT，是最均衡且稳定的实用形态。
 
-## 槽位布局
+## 4. 关键硬件坑点
 
-| 槽位 | 板卡 |
-|---|---|
-| 1 | VSWD1 主控 ← 我们要用的 |
-| 5 | 220V 交流电源板（唯一供电来源） |
-| 13 | -48V 直流电源板（在位空载） |
-| 2–4、6–12 | 空，业务槽位 |
-| 风扇板 | 硬件自主温控 |
-
-## 指示灯
-
-| 板卡 | 灯 | 状态 | 含义 |
-|---|---|---|---|
-| VSW | RUN | 慢闪 0.3s | 单板运行正常 |
-| VSW | RUN/M-S | 快闪 0.07s | 外部通讯异常 |
-| VSW | M/S | 常亮 | 单板主用（快闪 = 自检中） |
-| VSW | REF | 常亮 | 时钟锁定 |
-| VSW | ETH（光） | 红常亮 | 底层物理链路正常（灭 = 光模块不在位） |
-| VSW | ETH（电）/LMT | 左 = 链路 右 = 数据 | 左灭 = 断链，右慢闪 = 有数据 |
-| VBP | OF/EOF | 红慢闪 | 光模块接收无光（LOS） |
-| VEM | RUN | 快闪 | 与 VSW 板通信链路断 |
-| VPDc1 | PWR | 灭 / 亮 | 无输入 / 正常 |
-| VPDc1 | ALM | 常亮 | 输入过压或欠压 |
-| VFC1 | ALM | 常亮 | 输入过压或欠压 |
-
-## 线缆
-
-原厂是专用连接器。自制的话先量通断再接，引脚定义随批次会变。电源线反接会烧板。建议用原厂线应急除外。
-
-## 散热
-
-基站级设计，风噪不小。别塞密闭柜子，环境温度控制在 35°C 以下。CPU 待机温度实测 26.8°C（acpitz）。
+1. **绝不要裸 `devmem` 读写 Marvell BAR（`0000:01:00.0`, `11ab:c81f`）**：该芯片由 `HWM.EXE` 用户态独占，直接访问 BAR 会触发总线挂死导致整机硬复位；所有交换配置一律通过 `ushell_client.py` 走 `HWM.EXE` 的 FIFO 接口。
+2. **EPLD 看门狗（`0xFE0BF000`）**：需保证保活进程持续运行，否则定时触发整机重启（`faultd.py` 会实时监控 `lpm_keepalive` 状态）。
+3. **LMT 管理口硬件白名单**：ASIC 对 LMT 口入向做目的 IP `192.254.1.16/32` 精确放行，任何外部发往 `mv-ow`（`192.254.1.17`）的单播会被丢弃；因此 SSH 与 Web 管理请走 LAN 网关地址，LMT 仅保留宿主 `192.254.1.16` 作为应急管理口。
+4. **CMOS RTC 电池普遍耗尽**：冷启动时系统时间常退回 2021 年，需依靠 `bootclock.sh`（HTTP Date 粗对时）与 `ptp2sys.py` + `gnss-sync.py`（GNSS+OCXO 精驯服）恢复正确时间。
+5. **机框其余空槽位参考**：V9200 机框除槽位 1 的 VSWD1 外，其余业务槽位原厂可插 VBP 基带板或 VGC 通用计算刀片（例如早期单槽 4×Atom C3808 的老 VGC，以及双槽标准单路 LGA 4189 三代至强可扩展 + 8 通道 DDR4 + 双 25G + 独立 AST2500 BMC + PCIe x16 的 **VGCd1** NodeEngine 刀片）。若后续往主框增插大功率计算刀片，请务必先确认交流 VPM 电源模块总功率余量并在维护窗口断电安装。

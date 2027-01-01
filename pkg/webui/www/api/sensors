@@ -1,0 +1,38 @@
+#!/bin/sh
+# GET /api/sensors —— 硬件温度/电压/功率/资源传感器读数
+# 温度优先取宿主 8068 BspHttpd 实测值（/var/run/hwm-power.json）；
+# 仅在 8068 未就绪时兜底读 /sys/class/thermal/thermal_zone0（acpitz 占位值）。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+PWR_JSON=$(cat /var/run/hwm-power.json 2>/dev/null)
+PWR=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"power":\([0-9.]*\).*/\1/p')
+VOLT=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"voltage":\([0-9.]*\).*/\1/p')
+CPU_T=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"cpu_temp":\([0-9.]*\).*/\1/p')
+BRD_T=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"board_temp":\([0-9.]*\).*/\1/p')
+PSU_T=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"psu_temp":\([0-9.]*\).*/\1/p')
+PWR_TS=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"ts":\([0-9]*\).*/\1/p')
+
+if [ -z "$CPU_T" ]; then
+    TEMP_RAW=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
+    CPU_T=$(awk -v t="${TEMP_RAW:-0}" 'BEGIN{printf "%.1f", t / 1000}')
+fi
+
+MEM_TOTAL=$(awk '/^MemTotal/{print $2 * 1024}' /proc/meminfo 2>/dev/null)
+MEM_AVAIL=$(awk '/^MemAvailable/{print $2 * 1024}' /proc/meminfo 2>/dev/null)
+MEM_PCT=$(awk -v a="${MEM_AVAIL:-0}" -v t="${MEM_TOTAL:-0}" 'BEGIN{printf (t>0?"%.1f":"0"), (t-a)*100/t}')
+
+DISK_TOTAL=$(df -k /data 2>/dev/null | awk 'NR==2{print $2 * 1024}')
+DISK_FREE=$(df -k /data 2>/dev/null | awk 'NR==2{print $4 * 1024}')
+DISK_PCT=$(awk -v f="${DISK_FREE:-0}" -v t="${DISK_TOTAL:-0}" 'BEGIN{printf (t>0?"%.1f":"0"), (t-f)*100/t}')
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"sensors":{'
+printf '"CPU 核心温度":{"value":%s,"unit":"C"},' "${CPU_T:-0}"
+[ -n "$BRD_T" ] && printf '"主板温度":{"value":%s,"unit":"C"},' "$BRD_T"
+[ -n "$PSU_T" ] && printf '"电源板温度":{"value":%s,"unit":"C"},' "$PSU_T"
+printf '"输入电压":{"value":%s,"unit":"V"},' "${VOLT:-0}"
+printf '"输入功率":{"value":%s,"unit":"W"},' "${PWR:-0}"
+printf '"内存占用":{"value":%s,"unit":"%%"},' "${MEM_PCT:-0}"
+printf '"磁盘占用":{"value":%s,"unit":"%%"}' "${DISK_PCT:-0}"
+printf '},"ts":%s}\n' "${PWR_TS:-$(date +%s)}"

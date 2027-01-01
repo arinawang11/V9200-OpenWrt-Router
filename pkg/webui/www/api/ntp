@@ -1,0 +1,51 @@
+#!/bin/sh
+# GET /api/ntp —— 授时服务状态（V9200 自身是 LAN 的 NTP 源，宿主 ptp2sys.py 用 /dev/ptp0 锁相）
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+NOW=$(TZ=CST-8 date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+TS=$(date +%s)
+
+if proc_alive "ntpd"; then SVC="running"; else SVC="stopped"; fi
+
+F=$DATA/run/gnss.json
+if [ -f "$F" ]; then
+    GON=$(sed -n 's/.*"online":\([a-z]*\).*/\1/p' "$F" | head -1)
+    GFIX=$(sed -n 's/.*"fix":\([0-9]*\).*/\1/p' "$F" | head -1)
+    GSATS=$(sed -n 's/.*"sat_count":\([0-9]*\).*/\1/p' "$F" | head -1)
+    GOFF=$(sed -n 's/.*"measured_offset":\([-0-9.]*\).*/\1/p' "$F" | head -1)
+    GAGE=$(sed -n 's/.*"age":\([0-9]*\).*/\1/p' "$F" | head -1)
+else
+    GON=""; GFIX=0; GSATS=0; GOFF=0; GAGE=0
+fi
+
+# 读取宿主 ptp2sys.py 实时锁相快照 (/data/logs/ptp2sys.json)
+PF=$DATA/logs/ptp2sys.json
+PTP_ON=false; PTP_LOCK=false; PTP_OFF=null; PTP_FREQ=null; PTP_AGE=9999; PTP_SRC=""
+if [ -s "$PF" ]; then
+    PTS=$(sed -n 's/.*"ts":[ ]*\([0-9]*\).*/\1/p' "$PF" | head -1)
+    if [ -n "$PTS" ]; then
+        PTP_AGE=$((TS - PTS))
+        [ "$PTP_AGE" -lt 0 ] && PTP_AGE=0
+        if [ "$PTP_AGE" -le 180 ]; then
+            PTP_ON=true
+            PLK=$(sed -n 's/.*"locked":[ ]*\([a-z]*\).*/\1/p' "$PF" | head -1)
+            [ "$PLK" = "true" ] && PTP_LOCK=true
+            PO=$(sed -n 's/.*"offset_us":[ ]*\([-0-9.]*\).*/\1/p' "$PF" | head -1)
+            PFQ=$(sed -n 's/.*"freq_ppm":[ ]*\([-0-9.]*\).*/\1/p' "$PF" | head -1)
+            PSRC=$(sed -n 's/.*"source":[ ]*"\([^"]*\)".*/\1/p' "$PF" | head -1)
+            [ -n "$PO" ] && PTP_OFF="$PO"
+            [ -n "$PFQ" ] && PTP_FREQ="$PFQ"
+            [ -n "$PSRC" ] && PTP_SRC="$PSRC"
+        fi
+    fi
+fi
+
+SRV="192.168.10.1"
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"now":%s,"ts":%s,"service":%s,"server":%s,"gnss_online":%s,"gnss_fix":%s,"gnss_sats":%s,"gnss_offset":%s,"gnss_age":%s,' \
+    "$(jstr "$NOW")" "$TS" "$(jstr "$SVC")" "$(jstr "$SRV")" \
+    "$([ "$GON" = "true" ] && echo true || echo false)" "${GFIX:-0}" "${GSATS:-0}" "${GOFF:-0}" "${GAGE:-0}"
+printf '"ptp_online":%s,"ptp_locked":%s,"ptp_offset_us":%s,"ptp_freq_ppm":%s,"ptp_age":%s,"ptp_source":%s}\n' \
+    "$PTP_ON" "$PTP_LOCK" "$PTP_OFF" "$PTP_FREQ" "$PTP_AGE" "$(jstr "$PTP_SRC")"

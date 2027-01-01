@@ -1,0 +1,48 @@
+#!/bin/sh
+# GET /api/gnss —— GPS/QZSS/北斗 实时授时状态 (/data/run/gnss.json, 宿主 gnss-sync 优先直读 8068)
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+F=$DATA/run/gnss.json
+if [ ! -f "$F" ]; then
+    send_json '{"online":false,"error":"尚未收到授时数据"}'
+    exit 0
+fi
+
+get() { sed -n "s/.*\"$1\":\([^,}]*\).*/\1/p" "$F" | head -1 | tr -d '"'; }
+
+ONLINE=$(get online)
+FIX=$(get fix)
+SATS=$(get sat_count)
+USED=$(get used_count)
+GPSN=$(get gps_count)
+BDSN=$(get bds_count)
+QZSSN=$(get qzss_count)
+CNOAVG=$(get cno_avg)
+CNOMAX=$(get cno_max)
+ANT=$(get ant)
+SYSCST=$(get sys_cst)
+SYSUTC=$(get sys_utc)
+AGEC=$(get age)
+STEP=$(get step_mode)
+OFFSET=$(get measured_offset)
+SRC=$(get source)
+
+SATJSON=$(awk '
+{
+    i = index($0, "\"sats\":")
+    if (i > 0) {
+        s = substr($0, i + 7)
+        p = index(s, "]]")
+        if (p > 0) { print substr(s, 1, p + 1); exit }
+        if (substr(s, 1, 2) == "[]") { print "[]"; exit }
+    }
+}' "$F")
+[ -n "$SATJSON" ] || SATJSON='[]'
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"online":%s,"fix":%s,"sat_count":%s,"used_count":%s,"gps_count":%s,"bds_count":%s,"qzss_count":%s,' \
+    "$([ "$ONLINE" = "true" ] && echo true || echo false)" "${FIX:-0}" "${SATS:-0}" "${USED:-0}" "${GPSN:-0}" "${BDSN:-0}" "${QZSSN:-0}"
+printf '"cno_avg":%s,"cno_max":%s,"ant":%s,"sys_cst":%s,"sys_utc":%s,"age":%s,"step_mode":%s,"offset":%s,"source":%s,' \
+    "${CNOAVG:-0}" "${CNOMAX:-0}" "${ANT:-0}" "$(jstr "$SYSCST")" "$(jstr "$SYSUTC")" "${AGEC:-0}" "$(jstr "$STEP")" "${OFFSET:-0}" "$(jstr "${SRC:-log}")"
+printf '"sats":%s}\n' "$SATJSON"

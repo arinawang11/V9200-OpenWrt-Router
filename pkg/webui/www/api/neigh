@@ -1,0 +1,287 @@
+#!/bin/sh
+# GET /api/neigh —— 主机表 (ARP 邻居 + dnsmasq 租约/静态绑定)
+#
+# 数据源, 按出现顺序读入, 后到者覆盖先到者:
+#   1. dnsmasq.leases   —— 动态租约, 提供设备自报的 hostname 与真实 MAC
+#   2. dnsmasq-lan.conf —— 静态 dhcp-host (主配置)
+#   3. dhcp-hosts.conf  —— 静态 dhcp-host (webui DHCP 页维护, 被 conf-file 引入)
+#   4. arp-online.txt   —— arp_probe.sh 的主动探测 (PERMANENT 条目的唯一存活性证据)
+#   5. fdb-map.txt      —— 由 switch.json 抽出的 MAC->交换机端口
+#   6. wifi-confirm.conf —— 人工确认的无线设备 (无现场证据时使用)
+#   7. ip neigh (stdin) —— 存活证据, 有 lladdr 的条目才算在线
+#
+# === 一行一个 IP ===
+# 同一 IP 可能同时出现在租约 (真实 MAC) 与 ARP 表 (被 AP 代理的 MAC) 里。
+# 以 IP 为唯一身份输出, 天然不会重复; 展示的 MAC 取"租约优先, ARP 兜底"。
+# (早期版本按 MAC 去重, 会把 AP 代理的多个 IP 折叠成一行, 等于藏掉主机)
+#
+# === 无线识别 (2026-11-10) ===
+# V9200 本身没有 802.11 接口, 拿不到帧层的"是否无线", 只能用拓扑硬证据:
+# 本网有一台桥接型 AP, 用同一个本地管理 MAC 代表身后设备应答 ARP
+# (实测一个 MAC 应答 4~7 个不同 IP), 且交换机在该口上同时学到 9 个 MAC。
+# 桥接是 L2 透传的, 所以真设备的 MAC 也会在该口学到。
+#   wifi=wifi   —— ARP 应答者是 AP 代理 MAC / 该 MAC 落点是 AP 口 / 人工确认
+#   wifi=maybe  —— 本地管理(随机) MAC 且无 AP 证据, 常见手机隐私 MAC, 只算疑似
+#   wifi=wired  —— 其余
+#
+# 判据只认"落点端口上真有多台 MAC"这一点。注意 Gi1/0/21 上也挂着 8 个 MAC,
+# 但那是 6 台 Dell BMC(.49-.54) 的管理口汇聚, 不是 AP —— 所以 AP 的定位
+# 优先用"本地管理 MAC 代理应答多个 IP"来锚定, 端口只是它的落点。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+
+CONF=$DATA/etc/dnsmasq-lan.conf
+HOSTS=$DATA/etc/dhcp-hosts.conf
+LEASE=$DATA/etc/dnsmasq.leases
+PROBE=$DATA/run/arp-online.txt
+SWITCH=$DATA/run/switch.json
+CONFIRM=$DATA/etc/wifi-confirm.conf
+ARPF=$DATA/etc/arp-static.conf
+
+# 从 switch.json 抽 MAC->端口 映射 (文件无换行, 用 awk 逐条 match)
+FDB=$DATA/run/fdb-map.txt
+if [ -f "$SWITCH" ]; then
+    awk '{
+        s = $0
+        while (match(s, /"mac": "[0-9a-fA-F]+", "vlan": "[^"]*", "type": "[^"]*", "port": "[^"]*"/)) {
+            r = substr(s, RSTART, RLENGTH)
+            s = substr(s, RSTART + RLENGTH)
+            if (match(r, /"mac": "[0-9a-fA-F]+"/)) {
+                m = substr(r, RSTART + 8, RLENGTH - 9)
+            } else next
+            if (match(r, /"port": "[^"]*"/)) {
+                p = substr(r, RSTART + 9, RLENGTH - 10)
+            } else p = "-"
+            printf "%s %s\n", tolower(m), p
+        }
+    }' "$SWITCH" > "$FDB.new" 2>/dev/null && mv "$FDB.new" "$FDB"
+fi
+
+# 按存在与否拼装文件参数; 末尾的 - 让 BusyBox awk 从 stdin 读 ip neigh
+# (该环境没有 /dev/stdin, 已实测只有 "-" 可用)
+SET=
+[ -f "$LEASE" ] && SET="$LEASE"
+[ -f "$CONF" ] && SET="${SET:+$SET }$CONF"
+[ -f "$HOSTS" ] && SET="${SET:+$SET }$HOSTS"
+[ -f "$ARPF" ] && SET="${SET:+$SET }$ARPF"
+[ -f "$PROBE" ] && SET="${SET:+$SET }$PROBE"
+[ -f "$FDB" ] && SET="${SET:+$SET }$FDB"
+[ -f "$CONFIRM" ] && SET="${SET:+$SET }$CONFIRM"
+
+ip neigh 2>/dev/null | awk -v LEASE="$LEASE" -v CONF="$CONF" -v HOSTS="$HOSTS" \
+    -v PROBE="$PROBE" -v FDB="$FDB" -v CONFIRM="$CONFIRM" -v ARPF="$ARPF" -v NOW="$(date +%s)" '
+function je(s) {
+    gsub(/\\/, "\\\\", s)
+    gsub(/"/, "\\\"", s)
+    return s
+}
+
+# 本地管理位 (MAC 第 1 字节的 0x02): 随机/虚拟 MAC 的特征。
+# BusyBox awk 没有 strtonum, 必须用两个十六进制字符拼出完整字节再取 bit1 ——
+# 只看第一个字符会把 0x64/0xa4/0xac (Dell/Intel/Supermicro 的真实 OUI)
+# 全判成随机, 实测曾把 .49-.54、.218 等 14 台误判成"疑似无线"。
+function h2(c) {
+    c = tolower(c)
+    return index("0123456789abcdef", c) - 1
+}
+function ladmin(m,   hi, lo, b) {
+    if (length(m) < 3) return 0
+    hi = h2(substr(m, 1, 1)); lo = h2(substr(m, 2, 1))
+    if (hi < 0 || lo < 0) return 0
+    b = hi * 16 + lo
+    return (int(b / 2) % 2) ? 1 : 0
+}
+
+BEGIN { n = 0; PTS = 0 }
+
+# 按首次出现顺序登记 IP, 保证输出顺序稳定 (BusyBox awk 没有 asort)
+function see(ip) {
+    if (ip == "" || (ip in SEEN)) return
+    SEEN[ip] = 1; ord[++n] = ip
+}
+
+FILENAME == LEASE {
+    # <expiry> <mac> <ip> <hostname> <client-id>
+    mac = tolower($2); ip = $3
+    if (mac == "" || ip == "") next
+    LMAC[ip] = mac
+    if ($4 != "*" && HN[mac] == "") HN[mac] = $4
+    TM[mac] = "dhcp"
+    see(ip)
+    next
+}
+
+FILENAME == CONF || FILENAME == HOSTS {
+    # dhcp-host=MAC,IP[,NAME]
+    if ($0 !~ /^dhcp-host=/) next
+    cnt = split(substr($0, 11), a, ",")
+    mac = tolower(a[1])
+    sub(/[ \t].*/, "", mac)
+    if (mac !~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/) next
+    TM[mac] = "static"
+    if (a[2] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+        SMAC[a[2]] = mac
+        see(a[2])
+    }
+    # 第三段可能是主机名, 也可能是 set:/定时 等选项, 只收主机名
+    if (cnt >= 3 && a[3] != "" && a[3] !~ /^set:/ && a[3] !~ /^[0-9]+[smhd]$/) HN[mac] = a[3]
+    next
+}
+
+FILENAME == ARPF {
+    # arp-static.conf: "<ip> <mac> [role]"  role 只用于界面标记
+    if ($0 ~ /^[ \t]*#/ || $0 ~ /^[ \t]*$/) next
+    ip = $1; r = tolower($3)
+    if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && (r == "bmc" || r == "router" || r == "ap" || r == "pc" || r == "server"))
+        ROLE[ip] = r
+    next
+}
+
+FILENAME == PROBE {
+    # arp_probe.sh: 首行 "# ts=<epoch>", 其余 "<ip> <0|1>"
+    if ($0 ~ /^# ts=/) { PTS = substr($0, 6) + 0; next }
+    if ($1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 ~ /^[01]$/) P[$1] = $2 + 0
+    next
+}
+
+FILENAME == FDB {
+    # "<mac12> <port>"
+    if ($1 ~ /^[0-9a-f]+$/ && length($1) == 12) {
+        FP[substr($1,1,2) ":" substr($1,3,2) ":" substr($1,5,2) ":" \
+           substr($1,7,2) ":" substr($1,9,2) ":" substr($1,11,2)] = $2
+    }
+    next
+}
+
+FILENAME == CONFIRM {
+    # "<wifi|wired> <mac> [备注]"  # 开头为注释
+    # 兼容只写 "<mac> [备注]" 的老格式 (默认按 wifi 处理)
+    if ($0 ~ /^[ \t]*#/ || $0 ~ /^[ \t]*$/) next
+    if ($1 == "wifi" || $1 == "wired") {
+        cls = $1; m = tolower($2)
+        note = $0
+        sub(/^[ \t]*[^ \t]+[ \t]*[^ \t]+[ \t]*/, "", note)
+    } else {
+        cls = "wifi"; m = tolower($1)
+        note = $0
+        sub(/^[ \t]*[^ \t]+[ \t]*/, "", note)
+    }
+    if (m !~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/) next
+    WCONF[m] = cls
+    WNOTE[m] = (note != "") ? note : "人工确认"
+    next
+}
+
+{
+    # ip neigh: 字段位置不固定 (REACHABLE 带 "ref 1", STALE 不带), 按关键词定位
+    ip = $1
+    if (ip ~ /:/ || ip == "default") next
+    dev = ""; mac = ""; st = $NF
+    for (i = 2; i <= NF; i++) {
+        if ($i == "dev")    dev = $(i + 1)
+        if ($i == "lladdr") mac = tolower($(i + 1))
+    }
+    if (mac == "" || st == "FAILED" || st == "INCOMPLETE") next
+    NM[ip] = mac; ND[ip] = dev; NS[ip] = st
+    see(ip)
+    next
+}
+
+END {
+    # --- 1. 找桥接型 AP: 一个本地管理 MAC 代理应答 >=3 个不同 IP ---
+    # 必须用"本地管理 MAC 应答多个 IP"锚定, 不能只看"端口上有多台 MAC":
+    # Gi1/0/21 上也有 8 台, 但那是 Dell BMC 的管理口汇聚, 会误判。
+    apmac = ""; apn = 0
+    for (ip in NM) {
+        if (ND[ip] != "br-lan" || NS[ip] == "PERMANENT") continue
+        if (ROLE[ip] == "server" || ROLE[ip] == "bmc" || ROLE[ip] == "router") continue
+        m = NM[ip]
+        if (m ~ /^02:56:43:/ || m ~ /^52:54:00:/) continue
+        if ((m in WCONF) && WCONF[m] == "wired") continue
+        C[m]++
+    }
+    for (m in C) if (C[m] >= 3 && ladmin(m) && C[m] > apn) { apmac = m; apn = C[m] }
+    if (apmac == "") {
+        for (m in C) if (C[m] >= 2 && ladmin(m) && C[m] > apn) { apmac = m; apn = C[m] }
+    }
+
+    # AP 落点端口: 取 AP 代理 MAC 在交换机上被学到的端口
+    apport = (apmac != "" && (apmac in FP)) ? FP[apmac] : ""
+
+    # --- 2. 逐 IP 计算存活 ---
+    total = 0; on = 0
+    for (i = 1; i <= n; i++) {
+        ip = ord[i]
+        live = 0
+        if (ip in NM) {
+            # PERMANENT 条目内核永不探测, 直接看 ip neigh 会把离线设备算成在线;
+            # 以 arp_probe.sh 的主动 ARP 结果为准 (120s 内有效)。
+            if (NS[ip] == "PERMANENT")
+                live = ((ip in P) && P[ip] == 1 && PTS > 0 && (NOW - PTS) <= 120)
+            else
+                live = 1
+        } else if (ip in P) {
+            live = (P[ip] == 1 && PTS > 0 && (NOW - PTS) <= 120)
+        }
+        LIVE[ip] = live
+        total++; if (live) on++
+    }
+
+    printf "{\"count\":%d,\"online\":%d,\"ap_mac\":\"%s\",\"ap_port\":\"%s\",\"ap_n\":%d,\"hosts\":[",
+           total, on, apmac, apport, apn
+
+    first = 1
+    # 三轮: LAN 在线 -> 管理口/隧道在线 -> 离线
+    for (pass = 0; pass < 3; pass++) {
+        for (i = 1; i <= n; i++) {
+            ip = ord[i]
+            if (pass < 2) {
+                if (!LIVE[ip]) continue
+                if ((pass == 0) != (ND[ip] == "br-lan")) continue
+            } else if (LIVE[ip]) continue
+
+            # 展示用 MAC: 租约优先 (ARP 里那条可能只是 AP 代理), 静态绑定兜底
+            if (ip in LMAC)      m = LMAC[ip]
+            else if (ip in NM)   m = NM[ip]
+            else                 m = SMAC[ip]
+            # ARP 侧看到的 MAC 单独留着做证据 —— 它在 .117 这类设备上
+            # 是 AP 的代理 MAC, 而展示 MAC 是租约里的真 MAC, 两者不同。
+            arpm = (ip in NM) ? NM[ip] : ""
+
+            # --- 无线判定 ---
+            # 人工确认优先级最高: 现场证据缺失(设备休眠)或证据误导(有线网卡用
+            # 随机 MAC)时, 主人的判断压过一切推断。
+            wifi = "wired"; why = ""
+            if (m in WCONF || arpm in WCONF) {
+                k = (m in WCONF) ? m : arpm
+                wifi = (WCONF[k] == "wired") ? "wired" : "wifi"
+                why = "人工确认" (wifi == "wired" ? "有线 (" : "无线 (") WNOTE[k] ")"
+            } else if (apmac != "" && (arpm == apmac || m == apmac)) {
+                wifi = "wifi"
+                why = "经 AP 上行 (ARP 由 AP " apmac " 代理应答)"
+            } else if (apport != "" && (FP[m] == apport || (arpm != "" && FP[arpm] == apport))) {
+                wifi = "wifi"
+                why = "经 AP 上行 (落点 " apport ")"
+            } else if (ND[ip] != "" && ND[ip] != "br-lan") {
+                wifi = "wired"; why = "内部/上行接口 (" ND[ip] ")"
+            } else if (m ~ /^52:54:00:/ || m ~ /^02:56:43:/) {
+                wifi = "wired"; why = "虚拟化/计算卡有线网口"
+            } else if (ROLE[ip] == "server" || ROLE[ip] == "bmc" || ROLE[ip] == "router") {
+                wifi = "wired"; why = "已标注有线角色 (" ROLE[ip] ")"
+            } else if (apport != "" && (m in FP) && FP[m] != apport && FP[m] != "Te1/0/1") {
+                wifi = "wired"; why = "交换机非 AP 有线口 (" FP[m] ")"
+            } else if (ladmin(m)) {
+                wifi = "maybe"; why = "本地管理(随机) MAC"
+            }
+
+            if (!first) printf ","
+            first = 0
+            printf "{\"host\":\"%s\",\"mac\":\"%s\",\"ip\":\"%s\",\"dev\":\"%s\",\"state\":\"%s\",\"online\":%s,\"type\":\"%s\",\"wifi\":\"%s\",\"wifi_why\":\"%s\",\"role\":\"%s\"}",
+                   je(HN[m]), m, ip, ND[ip], NS[ip], LIVE[ip] ? "true" : "false", TM[m], wifi, je(why), ROLE[ip]
+        }
+    }
+    printf "]}\n"
+}
+' $SET -

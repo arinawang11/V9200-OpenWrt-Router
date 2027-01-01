@@ -1,0 +1,26 @@
+#!/bin/sh
+# GET /api/services —— 容器内关键服务状态
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"services":['
+
+FIRST=1
+emit() { # $1=显示名 $2=匹配串
+    if proc_alive "$2"; then ST="active"; else ST="stopped"; fi
+    [ "$FIRST" = 1 ] || printf ','
+    FIRST=0
+    printf '{"name":%s,"match":%s,"status":%s}' "$(jstr "$1")" "$(jstr "$2")" "$(jstr "$ST")"
+}
+
+emit "ubusd"            "ubusd"
+emit "rpcd"             "rpcd"
+emit "uhttpd (管理界面)" "uhttpd"
+emit "ntpd (NTP 服务)"   "ntpd"
+emit "dnsmasq (DHCP/DNS)" "dnsmasq"
+emit "dropbear (SSH)"    "dropbear"
+emit "hwm-power (功耗采集)" "hwm-power daemon"
+emit "system-stub (系统信息)" "system-stub.uc"
+printf ']}'
+printf '\n'

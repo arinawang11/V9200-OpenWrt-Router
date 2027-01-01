@@ -1,116 +1,87 @@
-# 历史部署：VLAN 16
+# 完整部署手册（v2 生产版 · VLAN 100 + 四口 LAN）
 
-> 这份指南只适用于早期 `eth16.16` 实验，不是 [VLAN 100 真机部署](field-notes.md)的安装或回滚指南。不要在已经使用 `wan100` 的设备上运行下列部署脚本或按本文删除接口。
+本指南适用于在 **V9200 原厂宿主** 上从零部署或升级整套 OpenWrt 24.10.8 软路由与网关套件。操作前请务必保持 LMT 管理口（`192.254.1.16`）直连可达，并先备份原厂关键分区。
 
-## 前置检查
+## 1. 准备依赖文件（本仓库不含二进制）
 
-以下命令都在 **V9200 原厂宿主**执行。示例沿用默认容器名 `openwrt` 和接口映射；先按实机确认，保留可独立访问的 LMT 管理通道，再改动业务口。
+1. **OpenWrt x86/64 rootfs**：从 OpenWrt 官方下载 `openwrt-24.10.8-x86-64-rootfs.tar.gz`（约 4.6 MB）放到持久卷根目录 `/data/`。
+2. **`iproute2`（`ip-full`）**：容器内 BusyBox `ip` 不支持 `bridge_slave isolated on`。从官方 OpenWrt 24.10.8 `ip-full` + `libbpf` + `libelf` 包解出二进制与 `.so` 放到 `/data/pkg/iproute2/`（见 `scripts/container/startup.sh` 与 `scripts/host/panel-port.sh`）。
+3. **`ucode-mod-uloop`（可选，供 LuCI `system-stub.uc` 用）**：从官方 OpenWrt 24.10.8 包解出 `uloop.so` 放到 `/data/pkg/ucode-mod-uloop/uloop.so`。
+4. **用户态 NAT 二进制**：
+   - 推荐将自行编译的静态 C 版 `natd` 放到 `/data/bin/natd`（`chmod +x`）；
+   - 如暂不编译 C 版，直接把环境变量 `NAT_IMPL=py`（使用本仓库内置的 `scripts/host/nat.py`，可跑 ~455 Mbps）。
 
-- 已有运行中的 OpenWrt 容器（`--network none`），持久卷挂载到 `/data`；容器已配置 `br-lan`、LAN 地址和 IPv4 转发。需要 DHCP/DNS 时，单独配置并启动 `dnsmasq`。本仓库脚本不负责创建容器、配置 LAN 网桥或安装 DHCP/DNS。
-- 宿主需要 Docker、支持 VLAN 的 `iproute2`、`nsenter`、`arping` 和可用的 `/dev/net/tun`。
-- 仓库不含 `natd` 或 `nat.py`。请预先准备与脚本参数兼容且有使用授权的实现：默认读取卷里的 `bin/natd`，需可执行；选用 `NAT_IMPL=py` 则需卷里的 `bin/nat.py` 和宿主 `/usr/bin/python2`。
+## 2. 铺设脚本、包与配置
 
-```sh
-docker inspect -f '{{.State.Running}}' openwrt   # 期望 true
-ip link show eth16                             # 期望 WAN 父口在宿主
-zcat /proc/config.gz | grep -E 'NETFILTER|VLAN_8021Q'
-# 适用内核：未启用 CONFIG_NETFILTER，支持 CONFIG_VLAN_8021Q
-```
-
-## 步骤 1：备份并部署脚本
+在 V9200 宿主执行：
 
 ```sh
 DATA=/var/lib/docker/volumes/openwrt-data/_data
-cp -a "$DATA/etc" "/root/openwrt-etc.bak.$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$DATA/bin"
-cp scripts/*.sh "$DATA/bin/"
-if [ ! -f "$DATA/etc/v9200.env" ]; then
-    cp configs/v9200.env.example "$DATA/etc/v9200.env"
-fi
-vi "$DATA/etc/v9200.env"
+docker volume create openwrt-data >/dev/null 2>&1 || true
+mkdir -p "$DATA/bin" "$DATA/etc" "$DATA/pkg" "$DATA/logs" "$DATA/run" "$DATA/ti"
+
+# 1) 铺设脚本（按现网约定平铺到 $DATA/bin/）
+cp scripts/host/* scripts/container/* scripts/time/* scripts/monitoring/* scripts/security/* "$DATA/bin/"
+chmod +x "$DATA/bin/"*.sh "$DATA/bin/"*.py "$DATA/bin/faultctl"
+
+# 2) 铺设包与 Web UI
+cp -a pkg/hwm-power pkg/gnss-status pkg/webui "$DATA/pkg/"
+chmod 755 "$DATA/pkg/webui/www/api/"*
+
+# 3) 生成你的实际配置（按需编辑 IP/网段/凭据）
+cp configs/v9200.env.example        "$DATA/etc/v9200.env"
+cp configs/dnsmasq.conf.example     "$DATA/etc/dnsmasq-lan.conf"
+cp configs/arp-static.conf.example  "$DATA/etc/arp-static.conf"
+cp configs/nat-forward.conf.example "$DATA/etc/nat-forward.conf"
+cp configs/network.uci.example      "$DATA/network"
+
+# 可选：启用核心交换机只读巡检/配置联动时再创建（chmod 600）
+# cp configs/switch.cred.example "$DATA/etc/switch.cred" && chmod 600 "$DATA/etc/switch.cred"
 ```
 
-## 步骤 2：建立网络通道并启动 NAT
+> **重要**：所有脚本里的默认占位网段是 `192.168.10.0/24`（网关 `.1`、交换机 `.2`）和 `203.0.113.10`（WAN）。如果你的内网/WAN 网段不同，请先按你的实际网段检查并调整 `v9200.env`、`dnsmasq-lan.conf`、`setup-host.sh`、`startup.sh`、`nat-up.sh`、`faultd.py` 及 `pkg/webui` 中对应的网段白名单。
 
-用同一个 WAN 地址替换旧路由器时，先断开旧设备的 WAN。`setup-host.sh` 在宿主创建 WAN VLAN 子接口（如果尚不存在），把它移入 OpenWrt 网络命名空间并启用。WAN 父口留在宿主，不要一起移入。
+## 3. 初始化密码与 SSH 公钥
+
+- **Web UI 登录密码**：生成加盐 SHA-256 存入 `$DATA/etc/webui.pass`（`chmod 600`），格式见 `pkg/webui/www/api/_lib.sh`。
+- **SSH 免密公钥**：把你的公钥写入 `$DATA/etc/authorized_keys`（`chmod 600`），开机后 `autostart.sh` 与 `startup.sh` 会自动分别铺到宿主与容器 Dropbear。
+- **容器 root 密码持久化**：在容器内用 `passwd` 改好密码后执行一次 `sh /data/bin/persist-root-hash.sh`，即可写入 `/data/etc/root.hash` 跨重启保留。
+- **时区预置**：将 `/usr/share/zoneinfo/Asia/Shanghai`（或你的本地时区文件）复制一份到 `$DATA/etc/defaultzone.cst`，防止开机早期 `natd` 锁死 UTC。
+
+## 4. 建立双 Flash 备份与开机入口
+
+原厂 `start_dockerd.sh` 开机可能会重置 `/var/lib/docker`，因此必须将 `$DATA` 镜像到两份持久化 Flash 备份，并安装 `autostart.sh`：
 
 ```sh
-set -a; . "$DATA/etc/v9200.env"; set +a
-sh "$DATA/bin/setup-host.sh" && sh "$DATA/bin/nat-up.sh"
+BK1=/mnt/flash/autotest/openwrt-backup
+BK2=/mnt/flash/autotest/openwrt-backup-b
+mkdir -p "$BK1" "$BK2"
+cp -a "$DATA/." "$BK1/"
+cp -a "$DATA/." "$BK2/"
+
+cp "$DATA/bin/autostart.sh" /mnt/flash/autotest/autostart.sh
+chmod +x /mnt/flash/autotest/autostart.sh
 ```
 
-首次启动应看到 `eth16.16 已就绪` 和 `NAT 已启动`。如果只是复跑且 NAT 已在运行，`nat-up.sh` 可以无输出。
-
-<a id="send-garp"></a>
-
-## 步骤 3：发 GARP
-
-切换后立即通告本机 WAN IP 对应的新 MAC，避免上游继续向旧设备发包。用宿主的 `arping`，但只进入容器的 **网络**命名空间。GARP 通告的目标是本机 `WAN_IP`，不是网关 `WAN_GW`。
+## 5. 首次启动与验证
 
 ```sh
-CONTAINER=${CONTAINER:-openwrt}
-WAN_IF=${WAN_IF:-eth16.16}
-CPID=$(docker inspect -f '{{.State.Pid}}' "$CONTAINER")
+# 1) 启动守护（自动导入镜像 -> 创建容器 -> setup-host -> startup -> panel-port -> nat-up）
+sh /mnt/flash/autotest/autostart.sh
+
+# 2) 等待约 60-90 秒待 HWM/容器/NAT 收敛后，执行全量只读体检
+sh "$DATA/bin/verify_boot.sh"
+```
+
+期望看到所有核心项返回 `[OK]` 且 `FAIL=0`。如果刚刚用相同 WAN IP 顶替了旧路由器，建议从容器网络命名空间发 3 个 GARP 刷新上游网关 ARP 缓存：
+
+```sh
+CPID=$(docker inspect -f '{{.State.Pid}}' openwrt)
 nsenter --net="/proc/$CPID/ns/net" -- \
-    arping -U -c 3 -I "$WAN_IF" -s "$WAN_IP" "$WAN_IP"
+    arping -U -c 3 -I wan100 -s "$WAN_IP" "$WAN_IP"
 ```
 
-## 步骤 4：验证
+## 6. 应急回滚
 
-```sh
-# WAN 地址应为 <WAN_IP>/32，默认路由应指向 tun0
-docker exec "$CONTAINER" ip addr show "$WAN_IF"
-docker exec "$CONTAINER" ip route
-
-# WAN 接口的 rp_filter 应为 1
-nsenter --net="/proc/$CPID/ns/net" -- \
-    cat "/proc/sys/net/ipv4/conf/$WAN_IF/rp_filter"
-
-# nat-up.sh 从宿主启动进程，PID 也在宿主侧检查
-kill -0 "$(cat "$DATA/logs/nat.pid")" && echo 'NAT 进程存活'
-```
-
-最后从 **LAN 客户端**测试 DNS 解析，并访问一个可达的 HTTPS 站点。只在容器里执行 `nslookup` 不能验证整条 LAN → WAN 路径。
-
-## 步骤 5：配置软件守护
-
-用 `crontab -e` 添加以下条目一次；如果用了其他卷路径，两处路径都要修改：
-
-```cron
-* * * * * set -a; . /var/lib/docker/volumes/openwrt-data/_data/etc/v9200.env; set +a; sh /var/lib/docker/volumes/openwrt-data/_data/bin/watchdog.sh --once
-```
-
-或者在已加载环境变量的宿主 shell 里运行常驻进程（二选一）：
-
-```sh
-nohup sh "$DATA/bin/watchdog.sh" >/dev/null 2>&1 &
-```
-
-## 回滚
-
-先确认旧路由器保留了正确的 WAN 配置。**先停软件守护**（撤下上面的 cron 条目，或停止常驻 `watchdog.sh`），否则它会重新创建 VLAN 并拉起 NAT。核对 PID 文件对应的是当前 NAT 进程，再在宿主停止它：
-
-```sh
-kill "$(cat "$DATA/logs/nat.pid")"
-```
-
-如果 WAN VLAN 已移入容器，刷新容器 PID 后从该网络命名空间删除子接口；如果在迁移前就失败、子接口还留在宿主，则在宿主执行 `ip link del dev "$WAN_IF"`。不要删除父口。
-
-```sh
-CPID=$(docker inspect -f '{{.State.Pid}}' "$CONTAINER")
-nsenter --net="/proc/$CPID/ns/net" -- ip link del dev "$WAN_IF"
-```
-
-断开 V9200 的业务连接，让旧设备重新接管。以上操作回滚 WAN 切换，不会还原手工修改过的 LAN 和 DHCP 配置；需要时从备份恢复。
-
-## 常见坑
-
-| 现象 | 原因 | 修法 |
-|---|---|---|
-| `容器内无 eth16.16` | 子接口尚未创建或移入 | 在宿主重跑步骤 2，检查容器状态和 WAN 父口 |
-| `ip link add type vlan` 报错 | 命令跑在容器内，或宿主缺 VLAN 支持 | 在宿主运行 `setup-host.sh`；检查 `iproute2` 和内核配置 |
-| LAN 通几分钟后全断 | 用了 `/24` | 改 `/32` + `rp_filter=1` |
-| 切换后收不到上游回包 | 上游可能缓存了旧 MAC | [在容器网络命名空间发 GARP](#send-garp) |
-| `nslookup` 无响应但 `ip a` 有地址 | natd 缺 `--static-ip` | 检查启动参数 |
-| 上游能 ping 通，出向 `TX_BCST=0` | 从 `eth16` 而非 `eth16.16` 发 | 改 `--wan` |
-| 切换后 SSH 失联 | 宿主缺回程路由 | 通道四的 `ip route add` |
+1. 停掉 `autostart.sh` 守护循环与 `watchdog.sh`，杀掉 `natd`/`nat.py`；
+2. 如需彻底退出软路由接管，直接 `docker stop openwrt` 并移除 `/mnt/flash/autotest/autostart.sh`，重启设备即可完全回到 V9200 原厂状态（原厂分区与 LMT `192.254.1.16` 始终完好）。

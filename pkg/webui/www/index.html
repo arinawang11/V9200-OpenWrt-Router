@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>V9200 - 统一网关</title>
+    <link rel="stylesheet" href="/static/css/style.css?v=1">
+    <link rel="stylesheet" href="/static/css/v9200.css?v=8">
+</head>
+<body>
+    <!-- 故障告警条：内容来自 /api/faults（faultd 采集），每 5 秒刷新 -->
+    <div id="fault-bar" class="fault-bar" style="display:none"></div>
+
+    <!-- Banner -->
+    <table class="banner_table" border="0" cellpadding="0" cellspacing="0" width="100%">
+        <tr>
+            <td class="topbanner_left">
+                <span class="v9200-badge">V9200</span>
+                <span class="banner-title-text">Snow Ridge P5962B ZXRAN V9200</span>
+                <span class="banner-subtitle-text">Router / DHCP / NTP Server</span>
+            </td>
+            <td class="topbanner_right">
+                <!-- 自动刷新状态与主机信息。updateHeader() 一直写 header-info,
+                     但页面上从来没有这个元素, 所以时间/负载区始终是空的。 -->
+                <span id="refresh-state" class="refresh-state ok">自动刷新 10s</span>
+                <span id="header-info" class="header-info"></span>
+            </td>
+        </tr>
+    </table>
+
+    <!-- Menu Bar -->
+    <div class="menubar-wrapper">
+        <div class="menubar" id="menubar"></div>
+    </div>
+
+    <!-- Main: Sidebar + Content -->
+    <table class="sidebar_and_content" border="0" cellpadding="0" cellspacing="0" width="100%">
+        <tr>
+            <td class="sidebar" width="175">
+                <div class="menu_sidebar" id="sidebar-menu"></div>
+            </td>
+            <td class="sidebar_content_seperator"></td>
+            <td class="content" id="td-content">
+                <div id="main-content"></div>
+            </td>
+            <td class="content_cr_seperator" width="26"></td>
+        </tr>
+    </table>
+
+    <!-- Footer -->
+    <table class="footer-table">
+        <tr><td class="copyright"><span class="copyright">ZTE V9200 &copy; 统一网关管理平台</span></td></tr>
+    </table>
+
+    <div class="modal-overlay" id="modal-overlay" style="display:none">
+        <div class="modal-content" id="modal-content"></div>
+    </div>
+
+    <script src="/static/js/app.js?v=29"></script>
+</body>
+</html>

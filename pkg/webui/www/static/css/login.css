@@ -1,0 +1,12 @@
+@charset "utf-8";
+html, body { margin: 0; padding: 0; background-color: #0860A8; font-family: Verdana, Arial, sans-serif; font-size: 10px; }
+.banner { background: linear-gradient(to bottom, #0860A8 0%, #00366C 100%); }
+.loginbanner_left { height: 85px; }
+.loginbanner_right { background: linear-gradient(135deg, rgba(255,255,255,0.03), rgba(0,30,66,0.35)); height: 85px; width: 200px; }
+.login_page_layout_table { width: 100%; border: 0; border-spacing: 0; padding: 0; }
+.login_outer_table { background: #ffffff; border: 1px solid #90a7c5; padding: 20px; width: 400px; }
+.login_inner_table { border: 1px solid #90a7c5; border-collapse: collapse; background: #ffffff; padding: 4px; }
+.login_title { font-family: Verdana, Arial, sans-serif; font-size: 11px; font-weight: bold; color: #002776; text-align: left; padding: 4px 8px; }
+input[type="text"], input[type="password"] { border: 1px solid #90a7c5; padding: 3px 6px; font-family: Verdana, Arial, sans-serif; font-size: 10px; }
+.bw { font-family: Arial, Verdana, sans-serif; font-size: 12px; font-weight: bold; padding: 4px 20px; border: 1px solid #90a7c5; background: #F2F6FF; color: #002776; cursor: pointer; }
+.bw:hover { background: #0860A8; color: #ffffff; }

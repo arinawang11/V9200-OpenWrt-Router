@@ -1,0 +1,71 @@
+#!/bin/sh
+# GET /api/health —— 综合健康状态
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+NOW=$(TZ=CST-8 date '+%Y-%m-%d %H:%M:%S')
+PWR_JSON=$(cat /var/run/hwm-power.json 2>/dev/null)
+TEMP=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"cpu_temp":\([0-9.]*\).*/\1/p')
+BRD_T=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"board_temp":\([0-9.]*\).*/\1/p')
+
+if [ -z "$TEMP" ]; then
+    TEMP_RAW=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
+    TEMP=$(awk -v t="${TEMP_RAW:-0}" 'BEGIN{printf "%.1f", t / 1000}')
+fi
+
+# 端口统计: 只看物理面板口
+UP=0; TOTAL=0
+for IF in eth19 eth18 eth7 eth100 eth16; do
+    [ -d "/sys/class/net/$IF" ] || continue
+    TOTAL=$((TOTAL + 1))
+    ST=$(cat "/sys/class/net/$IF/operstate" 2>/dev/null)
+    [ "$ST" = "up" ] && UP=$((UP + 1))
+done
+
+ISSUES=""
+add_issue() { [ -z "$ISSUES" ] && ISSUES="$1" || ISSUES="$ISSUES|$1"; }
+
+# 温度阈值（适配 Intel Snow Ridge Atom P5962B 正常 70-78C 工况与主板 35-45C）
+TOO_HOT=$(awk -v t="${TEMP:-0}" 'BEGIN{print (t > 95) ? 1 : 0}')
+WARM=$(awk -v t="${TEMP:-0}" 'BEGIN{print (t > 88) ? 1 : 0}')
+[ "$TOO_HOT" = 1 ] && add_issue "CPU 核心温度过高: ${TEMP} C"
+[ "$TOO_HOT" = 0 ] && [ "$WARM" = 1 ] && add_issue "CPU 核心温度偏高: ${TEMP} C"
+
+if [ -n "$BRD_T" ]; then
+    B_HOT=$(awk -v t="$BRD_T" 'BEGIN{print (t > 70) ? 1 : 0}')
+    B_WARM=$(awk -v t="$BRD_T" 'BEGIN{print (t > 60) ? 1 : 0}')
+    [ "$B_HOT" = 1 ] && add_issue "主板温度过高: ${BRD_T} C"
+    [ "$B_HOT" = 0 ] && [ "$B_WARM" = 1 ] && add_issue "主板温度偏高: ${BRD_T} C"
+fi
+
+# 关键服务
+for S in ubusd uhttpd ntpd dnsmasq; do
+    proc_alive "$S" || add_issue "服务未运行: $S"
+done
+
+# 授时
+GON=$(sed -n 's/.*"online":\([a-z]*\).*/\1/p' "$DATA/run/gnss.json" 2>/dev/null | head -1)
+[ "$GON" = "true" ] || add_issue "GNSS 授时未在线"
+
+STATUS="ok"
+case "$ISSUES" in
+    "") STATUS="ok" ;;
+    *)  case "$ISSUES" in
+            *温度过高*|*ubusd*|*uhttpd*) STATUS="critical" ;;
+            *) STATUS="warning" ;;
+        esac ;;
+esac
+
+IJ=""
+if [ -n "$ISSUES" ]; then
+    OLDIFS=$IFS; IFS='|'
+    for I in $ISSUES; do
+        [ -n "$IJ" ] && IJ="$IJ,"
+        IJ="$IJ$(jstr "$I")"
+    done
+    IFS=$OLDIFS
+fi
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"status":%s,"issues":[%s],"ports_up":%s,"ports_total":%s,"temp_c":%s,"board_temp_c":%s,"timestamp":%s}\n' \
+    "$(jstr "$STATUS")" "$IJ" "$UP" "$TOTAL" "${TEMP:-0}" "${BRD_T:-null}" "$(jstr "$NOW")"

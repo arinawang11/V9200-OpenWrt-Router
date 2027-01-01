@@ -1,0 +1,10 @@
+{
+	"luci-app-gnss-status": {
+		"description": "Grant read access to GNSS status file",
+		"read": {
+			"file": {
+				"/data/run/gnss.json": [ "read" ]
+			}
+		}
+	}
+}

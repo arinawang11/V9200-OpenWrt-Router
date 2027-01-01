@@ -1,0 +1,115 @@
+#!/bin/sh
+# GET /api/ports —— 接口/端口状态与实时速率
+# 速率 = 两次采样差值, 上次采样存 /tmp/v9200rate/<iface> ("ts rx tx")
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+RATEDIR=/tmp/v9200rate
+mkdir -p "$RATEDIR" 2>/dev/null
+NOWTS=$(date +%s)
+
+# 展示名与用途（来自现网拓扑约定，见 recon 笔记）
+label_of() {
+    case "$1" in
+        # ETH1 = lgport10 = 容器 eth19; ETH2 = eth18 (NO-CARRIER 未接线)。
+        # 依据 panel-port.sh 2026-10-28 实测: carrier 与收发增长都在 eth19,
+        # HANDOVER 旧表把两者写反了, 曾导致页面显示"ETH1 断开"的假故障。
+        eth18)   echo "ETH2|面板口 LAN (25G/10G)" ;;
+        eth19)   echo "ETH1|面板口 LAN (25G/10G)" ;;
+        eth7)    echo "ETH3|面板口 LAN (100G)" ;;
+        eth100)  echo "ETH4|面板口 LAN (100G)" ;;
+        # 2026-11-04: WAN 已从 eth16.16(VLAN16) 迁到 macvlan wan100(VLAN100)。
+        # eth16.16 被 nat-up.sh 主动删除, 保留标签只为回滚时仍能显示正确名字。
+        eth16.16) echo "ETH5|面板口 WAN (VLAN16, 已废弃)" ;;
+        wan100)  echo "ETH5|面板口 WAN (VLAN100, 203.0.113.10)" ;;
+        eth16)   echo "ETH5|面板口 WAN 父口 (VLAN100)" ;;
+        br-lan)  echo "br-lan|LAN 网桥 192.168.10.1" ;;
+        mv-ow)   echo "LMT|管理口 192.254.1.17" ;;
+        tun0)    echo "tun0|NAT 用户态隧道" ;;
+        veth-ow-c) echo "veth|容器侧 veth 192.168.99.2" ;;
+        lo)      echo "lo|回环" ;;
+        *)       echo "|" ;;
+    esac
+}
+
+# 固定顺序: 面板口 -> 桥 -> 管理 -> NAT -> 其它
+# 面板口按丝印 ETH1..ETH5 排, 不是按 netdev 名字: ETH1=eth19, ETH2=eth18。
+ORDER="eth19 eth18 eth7 eth100 wan100 eth16 br-lan mv-ow tun0 veth-ow-c"
+LIST=$(ls /sys/class/net 2>/dev/null)
+for i in $LIST; do
+    case " $ORDER " in
+        *" $i "*) ;;
+        *) ORDER="$ORDER $i" ;;
+    esac
+done
+
+FIRST=1
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"ports":['
+
+for IF in $ORDER; do
+    [ -d "/sys/class/net/$IF" ] || continue
+    # lo 与 sit0 对路由运维无意义 (sit0 是未启用的 IPv6 过渡隧道)
+    case "$IF" in lo|sit*) continue ;; esac
+
+    STATE=$(cat "/sys/class/net/$IF/operstate" 2>/dev/null)
+    [ -n "$STATE" ] || STATE=unknown
+    MAC=$(cat "/sys/class/net/$IF/address" 2>/dev/null)
+    MTU=$(cat "/sys/class/net/$IF/mtu" 2>/dev/null)
+    SPEED=$(cat "/sys/class/net/$IF/speed" 2>/dev/null)
+    case "$SPEED" in ''|-1|*[!0-9]*) SPEED=0 ;; esac
+    # 隧道/虚拟口的 speed 是驱动默认值 (tun0 报 10, veth 报 10000), 没有参考意义
+    case "$IF" in tun*|sit*|lo|veth*) SPEED=0 ;; esac
+
+    RX=$(cat "/sys/class/net/$IF/statistics/rx_bytes" 2>/dev/null)
+    TX=$(cat "/sys/class/net/$IF/statistics/tx_bytes" 2>/dev/null)
+    [ -n "$RX" ] || RX=0
+    [ -n "$TX" ] || TX=0
+    # 错误/丢弃计数: 只读 sysfs, 无副作用。交换机侧 Te1/0/1 已有累计接收错误,
+    # 这里给出本机侧的同口径数据, 便于判断丢包发生在线缆还是本机。
+    RXE=$(cat "/sys/class/net/$IF/statistics/rx_errors" 2>/dev/null)
+    TXE=$(cat "/sys/class/net/$IF/statistics/tx_errors" 2>/dev/null)
+    RXD=$(cat "/sys/class/net/$IF/statistics/rx_dropped" 2>/dev/null)
+    TXD=$(cat "/sys/class/net/$IF/statistics/tx_dropped" 2>/dev/null)
+    [ -n "$RXE" ] || RXE=0
+    [ -n "$TXE" ] || TXE=0
+    [ -n "$RXD" ] || RXD=0
+    [ -n "$TXD" ] || TXD=0
+
+    # 速率
+    RX_MBPS=0
+    TX_MBPS=0
+    F="$RATEDIR/$(echo "$IF" | tr '.' '_')"
+    if [ -f "$F" ]; then
+        set -- $(cat "$F" 2>/dev/null)
+        PTS=${1:-0}; PRX=${2:-0}; PTX=${3:-0}
+        D=$((NOWTS - PTS))
+        if [ "$D" -gt 0 ] 2>/dev/null; then
+            RX_MBPS=$(awk -v a="$RX" -v b="$PRX" -v d="$D" 'BEGIN{v=(a-b)*8/d/1e6; printf (v>0?"%.2f":"0"), v}')
+            TX_MBPS=$(awk -v a="$TX" -v b="$PTX" -v d="$D" 'BEGIN{v=(a-b)*8/d/1e6; printf (v>0?"%.2f":"0"), v}')
+        fi
+    fi
+    echo "$NOWTS $RX $TX" > "$F"
+
+    # 本接口地址
+    # 注意: 容器里没有 paste (BusyBox 未编入), 用 `| paste -sd ,` 会整条管道失配,
+    # IPS 恒为空 —— 页面 IP 列全空、看起来像"接口状态不对"。只用 awk 拼接。
+    IPS=$(ip -4 -o addr show dev "$IF" 2>/dev/null | awk '
+        { for (i = 1; i <= NF; i++) if ($i == "inet") {
+              printf "%s%s", (n++ ? "," : ""), $(i + 1)
+          } }')
+
+    LBL=$(label_of "$IF")
+    NAME=${LBL%%|*}
+    ROLE=${LBL#*|}
+    [ -n "$NAME" ] || NAME=$IF
+
+    [ "$FIRST" = 1 ] || printf ','
+    FIRST=0
+    printf '{"iface":%s,"name":%s,"role":%s,"state":%s,"speed":%s,"mtu":%s,"mac":%s,"rx":%s,"tx":%s,"rx_mbps":%s,"tx_mbps":%s,"rx_errors":%s,"tx_errors":%s,"rx_dropped":%s,"tx_dropped":%s,"ips":%s}' \
+        "$(jstr "$IF")" "$(jstr "$NAME")" "$(jstr "$ROLE")" \
+        "$(jstr "$(echo "$STATE" | tr a-z A-Z)")" "$SPEED" "${MTU:-0}" "$(jstr "$MAC")" \
+        "$RX" "$TX" "$RX_MBPS" "$TX_MBPS" "$RXE" "$TXE" "$RXD" "$TXD" "$(jstr "$IPS")"
+done
+
+printf ']}\n'

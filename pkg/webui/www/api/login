@@ -1,0 +1,44 @@
+#!/bin/sh
+# POST /api/login  user=... pass=...
+# 校验加盐 SHA-256 口令文件, 成功后下发会话 cookie
+. "$(dirname "$0")/_lib.sh"
+
+read_body
+U=$(form_val user)
+P=$(form_val pass)
+
+[ -n "$U" ] || die_json "请输入用户名"
+[ -n "$P" ] || die_json "请输入密码"
+[ -f "$PASSFILE" ] || die_json "尚未初始化管理密码"
+
+# 登录限速（按来源地址，状态在 tmpfs，容器重建即清）：
+# 10 分钟窗口内失败 ≥5 次叠加 5s 延迟，≥20 次直接拒绝。管理口令是加盐 SHA-256，
+# 但仍要挡住在 LAN 内可嗅探到明文 POST 后的离线/在线爆破。
+NOW=$(date +%s)
+KEY=$(printf '%s' "${REMOTE_ADDR:-x}" | md5sum | cut -c1-12)
+FAILF=/tmp/v9200sess/.login-fail-$KEY
+FAILS=0
+if [ -f "$FAILF" ]; then
+    awk -v now="$NOW" '$1 > now - 600' "$FAILF" > "$FAILF.tmp" 2>/dev/null &&
+        mv "$FAILF.tmp" "$FAILF"
+    FAILS=$(wc -l < "$FAILF" 2>/dev/null || echo 0)
+fi
+if [ "$FAILS" -ge 20 ] 2>/dev/null; then
+    sleep 2
+    die_json "失败次数过多，请 10 分钟后再试"
+fi
+
+SALT=$(cut -d' ' -f1 "$PASSFILE" 2>/dev/null)
+HASH=$(cut -d' ' -f2 "$PASSFILE" 2>/dev/null)
+CALC=$(printf '%s' "$SALT$P" | sha256sum | cut -d' ' -f1)
+
+# 定长比较, 任一为空都判失败
+if [ -n "$HASH" ] && [ "$CALC" = "$HASH" ] && [ "$U" = "admin" ]; then
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n'
+    new_session
+    printf '\r\n{"ok":true}\n'
+else
+    echo "$NOW" >> "$FAILF" 2>/dev/null
+    if [ "$FAILS" -ge 5 ] 2>/dev/null; then sleep 5; else sleep 1; fi
+    die_json "用户名或密码错误"
+fi

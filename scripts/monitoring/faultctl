@@ -1,0 +1,52 @@
+#!/bin/sh
+# faultctl —— V9200 故障查看 / 模拟（宿主执行）
+#
+#   faultctl show            查看当前故障 JSON
+#   faultctl banner          查看 ssh 登录 banner
+#   faultctl sim <code> [秒] 注入模拟故障（默认 120 秒，到期自动消失）
+#   faultctl clear           清除全部模拟故障
+#
+# code: auth(认证失效) cable(WAN断线) loop(环网/STP) swdown(交换机不可达) svc(服务缺失)
+DATA=/var/lib/docker/volumes/openwrt-data/_data
+SIM=$DATA/run/faults.sim
+JSON=$DATA/run/faults.json
+BANNER=$DATA/etc/fault-banner
+
+usage() {
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "$1" in
+show)
+    [ -f "$JSON" ] && cat "$JSON" || echo "faults.json 不存在（faultd 未运行？）"
+    ;;
+banner)
+    [ -f "$BANNER" ] && cat "$BANNER" || echo "banner 不存在（faultd 未运行？）"
+    ;;
+sim)
+    CODE=$2
+    SECS=${3:-120}
+    case "$CODE" in
+    auth|cable|loop|swdown|svc) ;;
+    *) echo "未知故障码: '$CODE'（可选 auth cable loop swdown svc）"; exit 1 ;;
+    esac
+    case "$SECS" in
+    ''|*[!0-9]*) echo "秒数必须是正整数"; exit 1 ;;
+    esac
+    mkdir -p "$DATA/run"
+    NOW=$(date +%s)
+    UNTIL=$((NOW + SECS))
+    grep -v "^$CODE|" "$SIM" >"$SIM.tmp" 2>/dev/null
+    echo "$CODE|$UNTIL" >>"$SIM.tmp"
+    mv "$SIM.tmp" "$SIM"
+    echo "已注入模拟故障 $CODE，持续 ${SECS}s（到期自动恢复）"
+    ;;
+clear)
+    : >"$SIM"
+    echo "已清除全部模拟故障"
+    ;;
+*)
+    usage
+    exit 1
+    ;;
+esac

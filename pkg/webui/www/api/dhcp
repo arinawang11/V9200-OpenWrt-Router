@@ -1,0 +1,194 @@
+#!/bin/sh
+# GET  /api/dhcp                     -> {running, count, leases:[...], static:[...]}
+# POST /api/dhcp  action=add&mac=..&ip=..&name=..
+#              或 action=del&mac=..
+#
+# 静态租约 = dnsmasq 的 dhcp-host 行，单独放在 $DATA/etc/dhcp-hosts.conf，
+# 由 dnsmasq-lan.conf 用 conf-file= 引入。改完必须做语法检查 + 重启 dnsmasq，
+# 失败自动回滚 —— 绝不能让一次网页操作把 LAN 的 DHCP/DNS 弄哑。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+HOSTS=$DATA/etc/dhcp-hosts.conf
+MAIN=$DATA/etc/dnsmasq-lan.conf
+LEASE=$DATA/etc/dnsmasq.leases
+PIDF=/var/run/dnsmasq.pid
+LOCK=/tmp/dhcp-conf.lock
+
+# dhcp-host=<mac>,<ip>[,<name>] —— 缺 name 时 rest 里没有第二个逗号
+static_json() {
+    printf '['
+    FIRST=1
+    if [ -f "$HOSTS" ]; then
+        while read -r line; do
+            case "$line" in dhcp-host=*) ;; *) continue ;; esac
+            e=${line#dhcp-host=}
+            m=${e%%,*}
+            rest=${e#*,}
+            ip=${rest%%,*}
+            nm=${rest#*,}
+            [ "$nm" = "$rest" ] && nm=""
+            [ -n "$m" ] && [ -n "$ip" ] || continue
+            [ "$FIRST" -eq 1 ] || printf ','
+            FIRST=0
+            printf '{"mac":%s,"ip":%s,"name":%s}' \
+                "$(jstr "$m")" "$(jstr "$ip")" "$(jstr "$nm")"
+        done < "$HOSTS"
+    fi
+    printf ']'
+}
+
+# 取某个 MAC 当前绑定的 IP（没有则空）
+mac_ip() {
+    [ -f "$HOSTS" ] || return 0
+    awk -v m="$1" 'tolower($0) ~ /^dhcp-host=/ {
+        r = substr($0, 11); x = r; sub(/,.*/, "", x)
+        if (tolower(x) == m) {
+            y = substr(r, index(r, ",") + 1); sub(/,.*/, "", y); print y; exit
+        }
+    }' "$HOSTS"
+}
+
+# 取某个 IP 当前绑定的 MAC（没有则空）
+ip_mac() {
+    [ -f "$HOSTS" ] || return 0
+    awk -v ip="$1" 'tolower($0) ~ /^dhcp-host=/ {
+        r = substr($0, 11); x = r; sub(/,.*/, "", x)
+        y = substr(r, index(r, ",") + 1); sub(/,.*/, "", y)
+        if (y == ip) { print x; exit }
+    }' "$HOSTS"
+}
+
+# 重启 dnsmasq 并确认存活；调用前主配置必须已通过 --test
+restart_dnsmasq() {
+    P=$(cat "$PIDF" 2>/dev/null)
+    if [ -n "$P" ]; then kill "$P" 2>/dev/null; else killall dnsmasq 2>/dev/null; fi
+    i=0
+    while [ $i -lt 5 ]; do
+        proc_alive dnsmasq || break
+        sleep 1
+        i=$((i + 1))
+    done
+    /usr/sbin/dnsmasq -C "$MAIN" >/tmp/dnsmasq-start.log 2>&1
+    sleep 1
+    proc_alive dnsmasq
+}
+
+# 应用 $HOSTS.new：语法检查 -> 原子替换 -> 重启；任一步失败回滚
+apply_hosts() {
+    [ -f "$HOSTS" ] || printf '# dnsmasq 静态租约: dhcp-host=<mac>,<ip>,<name>\n' > "$HOSTS"
+    cp -p "$HOSTS" "$HOSTS.bak" 2>/dev/null
+    mv "$HOSTS.new" "$HOSTS" || { rm -f "$HOSTS.new"; return 1; }
+    chmod 644 "$HOSTS" 2>/dev/null
+
+    if ! /usr/sbin/dnsmasq --test -C "$MAIN" >/tmp/dnsmasq-test.log 2>&1; then
+        mv "$HOSTS.bak" "$HOSTS" 2>/dev/null
+        return 1
+    fi
+    if ! restart_dnsmasq; then
+        # 配置能过 --test 但起不来（如端口占用），先恢复再拉起旧配置
+        mv "$HOSTS.bak" "$HOSTS" 2>/dev/null
+        restart_dnsmasq
+        return 1
+    fi
+    return 0
+}
+
+# ---------- GET ----------
+if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+    if proc_alive "dnsmasq"; then RUNNING=true; else RUNNING=false; fi
+    COUNT=0
+    [ -f "$LEASE" ] && COUNT=$(grep -c . "$LEASE" 2>/dev/null)
+    [ -n "$COUNT" ] || COUNT=0
+
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+    printf '{"running":%s,"lease_file":%s,"count":%s,"leases":[' \
+        "$RUNNING" "$(jstr "$LEASE")" "$COUNT"
+    FIRST=1
+    if [ -f "$LEASE" ]; then
+        while read -r EXP MAC IP HOST CID; do
+            [ -n "$IP" ] || continue
+            [ "$HOST" = "*" ] && HOST=""
+            LEFT=$(( EXP - $(date +%s) ))
+            [ "$LEFT" -lt 0 ] && LEFT=0
+            [ "$FIRST" = 1 ] || printf ','
+            FIRST=0
+            printf '{"expire":%s,"mac":%s,"ip":%s,"host":%s,"left":%s}' \
+                "${EXP:-0}" "$(jstr "$MAC")" "$(jstr "$IP")" "$(jstr "$HOST")" "$LEFT"
+        done < "$LEASE"
+    fi
+    printf '],"static":'
+    static_json
+    printf '}\n'
+    exit 0
+fi
+
+# ---------- POST ----------
+read_body
+action=$(form_val action)
+mac=$(norm_mac "$(form_val mac)")
+ip=$(form_val ip)
+name=$(form_val name)
+
+# 改配置 + 重启属于互斥操作，避免两个请求同时写 $HOSTS.new
+if ! mkdir "$LOCK" 2>/dev/null; then
+    die_json "另一个 DHCP 配置操作正在进行，请稍后再试"
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+
+[ -f "$HOSTS" ] || printf '# dnsmasq 静态租约: dhcp-host=<mac>,<ip>,<name>\n' > "$HOSTS"
+
+case "$action" in
+    add)
+        valid_mac "$mac" || die_json "MAC 格式应为 xx:xx:xx:xx:xx:xx"
+        valid_dhcp_ip "$ip" || die_json "IP 必须是 192.168.10.3-254（避开网关 .1 与交换机 .2）"
+        case "$name" in
+            "") ;;
+            *[!A-Za-z0-9._-]*) die_json "主机名只允许字母、数字、点、下划线和短横线" ;;
+        esac
+        [ ${#name} -le 32 ] || die_json "主机名最长 32 个字符"
+
+        OLDIP=$(mac_ip "$mac")
+        if [ -n "$OLDIP" ] && [ "$OLDIP" != "$ip" ]; then
+            die_json "该 MAC 已绑定 $OLDIP，请先删除原租约"
+        fi
+        OMAC=$(ip_mac "$ip")
+        if [ -n "$OMAC" ] && [ "$OMAC" != "$mac" ]; then
+            die_json "IP $ip 已被 $OMAC 占用"
+        fi
+
+        WANT="dhcp-host=$mac,$ip"
+        [ -n "$name" ] && WANT="$WANT,$name"
+        awk -v mac="$mac" -v want="$WANT" '
+            tolower($0) ~ /^dhcp-host=/ {
+                r = substr($0, 11); x = r; sub(/,.*/, "", x)
+                if (tolower(x) == mac) {
+                    if (!done) { print want; done = 1 }
+                    next
+                }
+            }
+            { print }
+            END { if (!done) print want }
+        ' < "$HOSTS" > "$HOSTS.new" 2>/dev/null || true
+
+        apply_hosts || die_json "配置未通过校验或 dnsmasq 启动失败，已回滚"
+        send_json "{\"ok\":true,\"action\":\"add\",\"mac\":$(jstr "$mac"),\"ip\":$(jstr "$ip")}"
+        ;;
+    del)
+        valid_mac "$mac" || die_json "MAC 格式应为 xx:xx:xx:xx:xx:xx"
+        [ -n "$(mac_ip "$mac")" ] || die_json "该 MAC 没有静态租约"
+        awk -v mac="$mac" '
+            tolower($0) ~ /^dhcp-host=/ {
+                r = substr($0, 11); x = r; sub(/,.*/, "", x)
+                if (tolower(x) == mac) next
+            }
+            { print }
+        ' < "$HOSTS" > "$HOSTS.new" 2>/dev/null || true
+
+        apply_hosts || die_json "配置未通过校验或 dnsmasq 启动失败，已回滚"
+        send_json "{\"ok\":true,\"action\":\"del\",\"mac\":$(jstr "$mac")}"
+        ;;
+    *)
+        die_json "未知 action"
+        ;;
+esac

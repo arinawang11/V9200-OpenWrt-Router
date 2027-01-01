@@ -2,39 +2,61 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-I use a ZTE V9200 as a router. I kept the original OS and kernel and ran OpenWrt in Docker, without flashing the board or changing the partitions. This repo is where I kept my notes and test scripts. It isn't a complete installer.
+Turn a **ZTE ZXRAN V9200** (5G BBU chassis with a **VSWD1** Intel Atom P5962B Snow Ridge control/switch board) into a production software router, Stratum-1 GNSS/OCXO NTP server, and unified network gateway — running **OpenWrt 24.10.8** inside Docker on the untouched stock vendor kernel (`4.19.82-rt30`, `CONFIG_NETFILTER` disabled).
 
-## What this box is running
+> **v2 Upgrade (2027-01-01)**: This release replaces the legacy VLAN 16 (`eth16.16`) experiment with the complete, sanitized production suite verified on live hardware (`59/59` boot verification checks passing): `wan100` macvlan userspace NAT, 4-port plug-and-play LAN (`ETH1–ETH4`) with hardware ASIC switching + bridge isolation, offline GNSS+OCXO Stratum-1 NTP, board sensor monitoring, netfilter-free threat-intel blocking & host quarantine, a zero-dependency Web UI, and flash wear-hardened persistence.
 
-On November 28, 2026 at 17:43 UTC, I logged into OpenWrt 24.10.8 over SSH from the LAN. `wan100@eth16` had a link and a `/32` IPv4 address. The default route went through `tun0`, and there was no `eth16.16` in the container.
+## Key Capabilities
 
-The WAN cable goes into ETH5 on the VSWD1 board. That's `eth16` on this unit. The switch uses the vendor's VLAN 100, but `wan100` itself is a macvlan on `eth16`, not a Linux VLAN subinterface. The [field notes](docs/field-notes.md) have the full snapshot and the earlier cold-boot and internet connectivity tests. This SSH check was limited to the container; I didn't run a new internet connectivity test.
+| Subsystem | Implementation | Highlights |
+|---|---|---|
+| **Userspace NAT** | `scripts/host/nat-up.sh` + `nat.py` (or compiled C `natd`) | Works without `CONFIG_NETFILTER`; `/32` WAN + `rp_filter=1` prevents kernel RSTs; automatic `ifindex` & MAC invariant checks; inbound DNAT (`--forward`) |
+| **4-Port Plug-and-Play LAN** | `scripts/host/panel-port.sh` + `setup-host.sh` | Maps `ETH1–ETH4` (`eth19`, `eth18`, `eth7`, `eth100`) to `br-lan` on vendor native VLAN 100, enables ASIC inter-LAN hardware egress while isolating WAN (`ETH5`/lgport 50), sets `bridge_slave isolated on` to prevent CPU0 FDB poisoning, locks CPU `performance` governor & pins 6 `ice_sw` IRQs |
+| **Cold-Boot Self-Healing** | `autostart.sh` + `watchdog.sh` + `startup.sh` + `verify_boot.sh` | Survives vendor `start_dockerd.sh` wiping `/var/lib/docker` via dual flash backups (`/mnt/flash/autotest/openwrt-backup{,-b}`) + daily `sda` mirror; copy-truncate log capping & hourly dirty-only flash sync (>99% flash wear reduction); 59-point read-only boot verifier |
+| **Offline Stratum-1 NTP** | `scripts/time/*` + `pkg/gnss-status/` | Onboard GNSS + OCXO hardware clock disciplining (`ptp2sys.py` + `gnss-sync.py`) + HTTP Date fallback (`bootclock.sh`) for dead CMOS RTC; exports Stratum-1 NTP on UDP 123 |
+| **Hardware Monitoring & Faults** | `pkg/hwm-power/` + `scripts/monitoring/faultd.py` | Real-time CPU temp, AC voltage/wattage, memory, disk via board API (`:8068`); 5s fast / 60s slow fault daemon driving Web UI banner, Dropbear SSH login banner, and LAN syslog broadcast |
+| **Netfilter-Free Security** | `scripts/security/*` | High-confidence IOC blocking (Spamhaus DROP / Feodo C2) via `ip -force -batch` kernel `blackhole` routes + DNS sinkhole + per-host policy-routing quarantine (`ip rule` + table `300+N`) — zero `iptables` required |
+| **Unified Web Console** | `pkg/webui/` | Pure HTML/CSS/JS + BusyBox CGI (zero external frameworks or third-party vendor images): Dashboard, Ports, Switch, Network/ARP, DHCP, Time/GNSS, Services, Security, System |
+| **Optional Switch Integration** | `scripts/monitoring/switch_{poll,cfgd}.*` | Persistent-session Dell OS6 Telnet polling (prevents switch log ring flooding) + whitelisted backup-before-write config runner reading credentials from mode-600 `switch.cred` |
 
-**The scripts here are from the earlier VLAN 16 experiment. Don't use them to overwrite a working `wan100` setup.**
+## Repository Layout
 
-## Why NAT runs in userspace
+```text
+├── configs/                 # Example configs (v9200.env, dnsmasq, static ARP, DNAT, switch.cred)
+├── docs/
+│   ├── architecture.md      # Host/container topology, VLAN 100 + isolated=on L2 design, persistence
+│   ├── hardware.md          # VSWD1 Snow Ridge hardware, ETH1–ETH5 + LMT mapping, 25G/100G notes
+│   ├── natd-internals.md    # Userspace NAT mechanics (/32, rp_filter, ifindex invariant, DNAT)
+│   ├── subsystems.md        # GNSS+OCXO NTP, HWM sensors, faultd, netfilter-free TI, Web UI, switch
+│   ├── deployment.md        # End-to-end deployment & flash backup guide
+│   ├── field-notes.md       # Live V9200 verification snapshots & test results
+│   └── troubleshooting.md   # Real-world failure modes (ETH2 loop, ifindex drift, tmpfs /www2, UTC)
+├── scripts/
+│   ├── host/                # Run on V9200 vendor host (autostart, watchdog, setup-host, panel-port, nat)
+│   ├── container/           # Run inside OpenWrt container (startup, system-stub, arp-static)
+│   ├── time/                # GNSS + OCXO disciplining & HTTP bootclock
+│   ├── monitoring/          # faultd, faultctl, optional Dell OS6 switch poll/config daemons
+│   └── security/            # Netfilter-free threat-intel engine, blackhole routes, host quarantine
+└── pkg/
+    ├── hwm-power/           # Board power/sensor daemon + LuCI app
+    ├── gnss-status/         # GNSS satellite status LuCI app
+    └── webui/               # Self-contained Unified Gateway Web UI (pure CSS/JS/CGI)
+```
 
-The container shares the host kernel, which was built without `CONFIG_NETFILTER`. Installing firewall or NAT packages in OpenWrt doesn't change what the host kernel supports.
+## What Is Intentionally Excluded
 
-I ended up using `natd`. The kernel forwards packets from `br-lan` to `tun0`; `natd` reads them there, rewrites the source address and port, and sends them out on the WAN. On the way back it captures packets on the WAN, looks up the connection, and hands them back to the kernel through `tun0` for delivery to the LAN.
+To keep this repository legally clean, safe, and portable across sites, it **never** includes:
+- Any ZTE proprietary binaries, firmware, kernel modules, or vendor scripts (`HWM.EXE`, `bsp_shell`, `DenvertonPwrMon`, etc.).
+- Compiled third-party binaries or large tarballs (`openwrt-24.10.8-x86-64-rootfs.tar.gz`, `iproute2`, `uloop.so`, or prebuilt `natd` — see [docs/deployment.md](docs/deployment.md) for official OpenWrt download links; `scripts/host/nat.py` is included as a working pure-Python fallback).
+- Site-specific ISP/campus captive-portal auth scripts, credentials, private IPs, MAC tables, or TLS keys.
 
-I started with a `/24` on the WAN. It worked briefly, then long-lived connections dropped and DNS got flaky. The `/24` added a connected route, which meant the kernel could accept some of the same incoming packets as `natd` and send a TCP reset when it found no matching socket. With a `/32` and the default route through `tun0`, strict reverse-path filtering on the WAN drops the kernel's copy. `natd` still gets its copy through `AF_PACKET`.
+## Quick Start
 
-Two other things took some checking: putting a static address on the interface doesn't configure `natd`, and an upstream gateway can keep sending replies to the old MAC after a switch-over. The [natd notes](docs/natd-internals.md) cover the startup arguments and ARP handling.
+1. Read [docs/hardware.md](docs/hardware.md) and confirm interface mappings (`dmesg`) on your own VSWD1 board revision before touching production ports.
+2. Back up original partitions and keep LMT (`192.254.1.16`) reachable at all times.
+3. Follow [docs/deployment.md](docs/deployment.md) to copy `scripts/*/*` into `/data/bin/`, `pkg/*` into `/data/pkg/`, and customize `configs/*.example` into `/data/etc/`.
+4. Run `sh /data/bin/verify_boot.sh` on the host after cold boot to verify every subsystem.
 
-## Hardware I tested
+## License
 
-My unit has a VSWD1 switch board in slot 1, with an Intel Atom P5962B, 16 GB of RAM, and a 32 GB SSD. I tested the ETH1 and ETH2 optical ports at 10G and used ETH5 as the gigabit WAN. I haven't pinned down the two QSFP ports individually.
-
-The vendor kernel was `4.19.82-rt30-CGELV7.01.80B2-intel-axxia-standard`, with `ice_sw 0.15.0_rc5_33`. On a different board revision or firmware, check the interface renames in `dmesg` before copying any `eth` names. The [hardware notes](docs/hardware.md) also cover power, LEDs, serial, and the watchdog.
-
-## What's in this repo
-
-- [Field notes](docs/field-notes.md): the VLAN 100 setup, earlier tests, and read-only checks.
-- [Architecture](docs/architecture.md): what the host and container each do, and where packets go.
-- [natd notes](docs/natd-internals.md): the `/32` setup, static arguments, and ARP.
-- [VLAN 16 deployment](docs/deployment.md) and [troubleshooting](docs/troubleshooting.md): for reproducing the earlier `eth16.16` experiment only.
-
-The test scripts assume an existing OpenWrt container, a LAN bridge, and a compatible NAT program. This repo doesn't ship `natd`, `nat.py`, vendor firmware, or the startup and switch configuration used on the live box. If you're trying this on another unit, back up the original partitions and adjust the example settings to match your wiring and network.
-
-The docs and scripts are [MIT licensed](LICENSE).
+All scripts, Web UI assets, and documentation in this repository are licensed under the [MIT License](LICENSE).

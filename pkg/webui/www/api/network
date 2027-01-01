@@ -1,0 +1,46 @@
+#!/bin/sh
+# GET /api/network —— 接口地址与路由表（折叠威胁情报 blackhole 路由）
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+
+# ---- 接口 ----
+printf '{"interfaces":['
+FIRST=1
+ip -4 -o addr show 2>/dev/null | while read -r line; do
+    IF=$(echo "$line" | awk '{print $2}')
+    STATE=$(cat "/sys/class/net/$IF/operstate" 2>/dev/null)
+    MAC=$(cat "/sys/class/net/$IF/address" 2>/dev/null)
+    ADDR=$(echo "$line" | awk '{for(i=1;i<=NF;i++) if($i=="inet") print $(i+1)}')
+    [ "$FIRST" = 1 ] || printf ','
+    FIRST=0
+    printf '{"name":%s,"state":%s,"mac":%s,"ips":%s}' \
+        "$(jstr "$IF")" "$(jstr "$(echo "${STATE:-unknown}" | tr a-z A-Z)")" "$(jstr "$MAC")" "$(jstr "$ADDR")"
+done
+printf '],'
+
+# ---- 路由（过滤威胁情报 blackhole 封禁条目，仅返回计数） ----
+printf '"routes":['
+ip route 2>/dev/null | awk '
+BEGIN { first = 1; bh = 0 }
+$1 == "blackhole" { bh++; next }
+{
+    dst = $1; via = ""; dev = ""
+    for (i = 2; i <= NF; i++) {
+        if ($i == "via") via = $(i + 1)
+        if ($i == "dev") dev = $(i + 1)
+    }
+    if (!first) printf ","
+    first = 0
+    gsub(/"/, "", dst); gsub(/"/, "", via); gsub(/"/, "", dev)
+    printf "{\"dst\":\"%s\",\"via\":\"%s\",\"dev\":\"%s\"}", dst, via, dev
+}
+END { printf "],\"blackhole_count\":%d,", bh }
+'
+
+# ---- 默认网关 ----
+GW=$(ip route 2>/dev/null | awk '$1=="default"{for(i=2;i<=NF;i++) if($i=="via") print $(i+1); exit}')
+DEV=$(ip route 2>/dev/null | awk '$1=="default"{for(i=2;i<=NF;i++) if($i=="dev") print $(i+1); exit}')
+
+printf '"gateway":%s,"gateway_dev":%s}\n' "$(jstr "$GW")" "$(jstr "$DEV")"

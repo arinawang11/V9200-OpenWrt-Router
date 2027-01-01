@@ -1,0 +1,8 @@
+#!/bin/sh
+# POST /api/reboot —— 整机重启
+# 注意: 容器内没有 CAP_SYS_BOOT, 无法真正重启宿主;
+# 为避免"点了没反应"的误解, 这里显式返回不可用并给出替代手段。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+die_json "Web 端不支持整机重启，请通过 SSH 或平台管理执行"

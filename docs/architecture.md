@@ -1,130 +1,91 @@
-# 架构
+# 架构设计（v2 生产版）
 
-2026-11-28 的真机巡检确认：`br-lan` → 内核默认路由 `tun0` → 用户态 NAT → `wan100@eth16`。原厂 VLAN 100 是板载交换侧的配置，`wan100` 是 macvlan，不是 Linux 802.1Q 子接口。见[真机验收记录](field-notes.md)。
+本文描述当前在 ZTE V9200（VSWD1）上长期服役的 **VLAN 100 + 四口即插即用 LAN + 用户态 NAT** 完整架构。早期 VLAN 16 (`eth16.16`) 实验记录已归档在 [natd-internals.md](natd-internals.md) 与 [field-notes.md](field-notes.md) 中供对照。
 
-> 下文的详细架构图和脚本行为描述早期 VLAN 16 实验，与上述实机的 WAN 接口不同。
+## 1. 总体分层：宿主与 `--network none` 容器
 
-## 总体
+原厂操作系统（CGEL `4.19.82-rt30`）根文件系统为只读/tmpfs，内核未编译 `CONFIG_NETFILTER`。OpenWrt 24.10.8 以 `--network none` 的 Docker 容器形态叠加运行，避免与厂商原厂网络栈及 LMT 管理面冲突：
 
-厂商系统是封闭的，OpenWrt 以 Docker 容器形式叠加在上面，共享原厂内核。
-
-```
-┌─────────────────────────────────────────────────────────┐
-│ 原厂系统 (rootfs, 只读挂载)                              │
-│   ├── Luban 中间件 (PyInstaller + Go)  ← 网络栈私有实现   │
-│   ├── HWM.EXE  ← mmap 直操 Marvell 芯片                  │
-│   └── ice_sw 0.15.0_rc5_33  ← Intel E800 驱动, 21 netdev │
-│                                                          │
-│  ┌───────────────────────────────────────────────────┐  │
-│  │ Docker: openwrt (--network none)                  │  │
-│  │   ├── br-lan  ← eth18 / eth19 (面板口)            │  │
-│  │   ├── mv-ow   ← macvlan (LMT 管理口)              │  │
-│  │   ├── veth-ow-c ← 控制通道到宿主                  │  │
-│  │   ├── eth16.16  ← WAN (宿主创建, 移入)            │  │
-│  │   ├── tun0    ← 内核转发终点                      │  │
-│  │   └── natd    ← 用户态 NAT                        │  │
-│  └───────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────┘
-```
-
-## 为什么容器要 `--network none`
-
-直接给容器 `--network host` 会与厂商中间件抢网络栈。用 `--network none` + 手动移入接口，隔离干净：
-
-- 容器网络命名空间销毁后，物理 LAN 口退回宿主；watchdog 调用 `setup-host.sh` 重新移入口，并按需重建、迁移 WAN VLAN 子接口。WAN 父口始终留在宿主
-- 宿主持有 LMT 管理 IP 不受影响
-
-## 数据面
-
-### 出向 (LAN → WAN)
-
-```
-LAN 客户端
-  │ 以太网帧
-  ▼
-br-lan (10.x.x.1/24)
-  │ 内核 ip_forward
-  ▼
-tun0 (169.254.255.1/30)
-  │ natd 从 tun0 读 (AF_PACKET)
-  ▼
-改写: 源 IP → WAN_IP, 源端口 → 分配端口
-      更新 IP/TCP/UDP 校验和
-  │
-  ▼
-eth16.16 (AF_PACKET 注入, 802.1Q tag 16)
-  │
-  ▼
-上游网关
+```text
+┌───────────────────────────────────────────────────────────────────────────┐
+│ V9200 原厂宿主 (CGEL 4.19.82-rt30, 无 CONFIG_NETFILTER)                     │
+│   ├── HWM.EXE (板级监控 :8068 + 交换芯片 ushell 控制面)                      │
+│   ├── ice_sw (Intel Snow Ridge IES 驱动, 暴露面板业务口与 LMT)               │
+│   ├── autostart.sh -> watchdog.sh (15s 收敛循环 + 双 Flash 备份自愈)         │
+│   ├── panel-port.sh (ASIC VLAN 100 + 硬件 LAN egress 矩阵 + 60s 自愈)        │
+│   ├── nat-up.sh -> natd / nat.py (通过 nsenter 注入容器 netns 运行)          │
+│   ├── gnss-sync.py + ptp2sys.py (GNSS+OCXO 硬件驯服)                         │
+│   ├── faultd.py (5s/60s 多源巡检 -> JSON + SSH Banner + Syslog 广播)         │
+│   └── ti_boot.sh / tid.py / tiblock.py / tiquar.py (无 netfilter 安全引擎)   │
+│                                                                           │
+│   veth-ow (192.168.99.1/30) ◄──────────► veth-ow-c (192.168.99.2/30)      │
+│                                                                           │
+│  ┌─────────────────────────────────────────────────────────────────────┐  │
+│  │ Docker 容器: openwrt (--network none, --cap-add NET_ADMIN/NET_RAW)  │  │
+│  │   ├── br-lan (192.168.10.1/24)                                      │  │
+│  │   │     ├── eth19  (ETH1, 25G/10G SFP28, isolated=on)               │  │
+│  │   │     ├── eth18  (ETH2, 25G/10G SFP28, isolated=on)               │  │
+│  │   │     ├── eth7   (ETH3, 100G QSFP28,  isolated=on)                │  │
+│  │   │     └── eth100 (ETH4, 100G QSFP28,  isolated=on)                │  │
+│  │   ├── wan100@eth16 (ETH5, 1G RJ45, macvlan, /32 + rp_filter=1)      │  │
+│  │   ├── mv-ow@eth1   (LMT 复用 macvlan, 192.254.1.17/16)              │  │
+│  │   ├── tun0         (169.254.255.1/30, 默认路由出口 -> natd/nat.py)   │  │
+│  │   └── 服务: ubusd / rpcd / system-stub / uhttpd(/www2) /            │  │
+│  │             dnsmasq / ntpd / dropbear / hwm-power                   │  │
+│  └─────────────────────────────────────────────────────────────────────┘  │
+└───────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 入向 (WAN → LAN)
+关键设计决策：
+- **容器内无 `procd`**：OpenWrt 裸 rootfs 容器不跑 `procd`，所有服务由 `scripts/container/startup.sh` 幂等裸拉起，`system-stub.uc` 向 `ubus` 补齐 `system.board` / `system.info`。
+- **宿主 `nsenter` 负责跨命名空间操作**：容器内 BusyBox `ip` 不支持 `type macvlan` / `bridge_slave`，且容器内 `/proc/sys` 为只读挂载，因此 WAN macvlan 创建、sysctl（`rp_filter`/`arp_ignore`）、NAT 启动及安全路由批量下发统一由宿主经 `nsenter --net=/proc/<CPID>/ns/net` 完成。
 
-```
-上游网关
-  │
-  ▼
-eth16.16
-  │ AF_PACKET 在 ip_rcv 之前旁路复制
-  ├──→ natd 收: 查连接表, 还原目的地址
-  │       │
-  │       ▼
-  │    tun0 注入 → 内核投递 → br-lan → LAN 客户端
-  │
-  └──→ 内核 ip_rcv 也收到一份
-          │ rp_filter=1 + /32 地址
-          ▼
-        丢弃（无 connected 路由, 判为不可达源）
-```
+## 2. 二层架构：ETH1–ETH4 即插即用 LAN 与防回灌设计
 
-**关键**：内核那份被 `rp_filter` 丢掉是**设计如此**。若地址配成 `/24`，`rp_filter` 会通过，内核回 RST，NAT 就崩了。
+早期版本中，往 ETH2 插网线会导致全网瞬间瘫痪，ETH3/ETH4 也处于不可用状态。排查确认的根因如下：
 
-## 控制面
+1. **VLAN 100 原生学习域**：V9200 交换芯片上只有原厂 **VLAN 100** 具备完整 `is_learning=1` FDB 学习域。`panel-port.sh` 将前面板 5 个业务口（`lgport 10/20/30/40/50`）全部设为 `pvid=100`、`[100:untag]`。
+2. **ASIC 硬件 Egress 矩阵隔离 LAN 与 WAN**：
+   - LAN 四口 `{10, 20, 30, 40}` 两两开启硬件 egress（`esw_port_egress_set p,3,peer`），四口间东西向流量直接在交换芯片内线速转发，不经过 CPU。
+   - WAN 口 `50` 与 LAN 四口双向移除 egress（`esw_port_egress_set p,4,50` 与 `50,4,p`），同在 VLAN 100 下物理隔离，绝不二层串网。
+3. **根治插 ETH2 全网瘫痪的关键：`bridge_slave isolated on`**：
+   - ETH1–ETH4 在交换芯片侧共用同一个 CPU 上联逻辑口 `CPU0 (800)`。
+   - 如果 Linux 软桥 `br-lan` 允许成员口之间互相转发，当第二口插上线后，软桥会把第一口学到的广播/未知单播从第二口反射回芯片的 `CPU0 (800)`，芯片 FDB 会瞬间把全网主机的 MAC 错学到 `CPU0`，随后因水平分割将所有报文丢弃。
+   - **解法**：利用带 `bridge_slave isolated` 支持的 `iproute2`，对 `br-lan` 下所有成员口（`eth19`/`eth18`/`eth7`/`eth100`）全部强制开启 **`isolated=on`**。这样：
+     - **客户端 ↔ 网关（`br-lan` 本机协议栈 / NAT / DHCP / NTP）**：正常通信；
+     - **客户端 ↔ 客户端（跨前面板口）**：在交换芯片内直接硬件交换，绝不经过软桥反射回 `CPU0`。
 
-| 路径 | 用途 |
-|---|---|
-| `veth-ow` ↔ `veth-ow-c` | 容器 ↔ 宿主（容器 `--network none`，唯一通路） |
-| `mv-ow` macvlan | LMT 管理口，容器直接拿到 `192.254.1.x` |
+## 3. 数据面（LAN ↔ WAN）与性能优化
 
-## 持久化
-
-容器内 `/data` 映射到宿主 Docker volume：
-
-```
-/var/lib/docker/volumes/openwrt-data/_data/
-├── bin/          nat-up.sh, natd, nat.py, watchdog.sh ...
-├── etc/          dnsmasq-lan.conf, v9200.env
-├── logs/         nat.log, dnsmasq.log, watchdog.log
-└── etc/dnsmasq.leases
+### 出向（LAN → WAN）
+```text
+LAN 客户端 -> ETH1..ETH4 -> br-lan (192.168.10.1/24)
+  -> 内核路由查找 (含 TI blackhole 路由与隔离策略路由)
+  -> default dev tun0 (169.254.255.1/30)
+  -> natd / nat.py (AF_PACKET 读 tun0 -> 改写源 IP/端口 + 校验和)
+  -> wan100@eth16 (AF_PACKET 注入, 固定独立 MAC) -> 上游网关
 ```
 
-容器重建不丢配置。
-
-## 容器内没有 procd
-
-OpenWrt 容器是**裸 rootfs**，没有 init 系统。所以：
-
-- 不能 `service dnsmasq start`
-- 所有服务必须 `nohup ... &` 裸启动
-- 重启容器后需要 watchdog 重新拉起
-
-这也解释 `nat-up.sh` 里为什么用 `mkdir -p` + `nohup` 而不是 service 管理。
-
-## 为什么不用 iptables
-
-```
-$ docker exec openwrt iptables -t nat -L
-iptables: No chain/target/match by that name.
+### 入向（WAN → LAN）
+```text
+上游网关 -> ETH5 (eth16) -> wan100 (macvlan, IP/32)
+  ├── AF_PACKET 旁路副本 -> natd / nat.py 查表还原目的地址 -> 注入 tun0 -> br-lan -> LAN
+  └── 内核协议栈副本 -> /32 无 connected 路由 + rp_filter=1 -> 静默丢弃（不回 TCP RST）
 ```
 
-内核 `CONFIG_NETFILTER is not set`。所有 NAT 必须在用户态完成。这是整个项目的出发点。
+### 宿主性能调优（`setup-host.sh`）
+- 锁定所有非隔离 CPU 核的调频策略为 `performance`（2.2 GHz）；
+- 将 `ice_sw` 六个面板接口的硬中断从 `CPU0` 打散绑定到 `CPU1–CPU6`（`eth19→1, eth16→2, eth18→3, eth7→4, eth100→5, eth1→6`），避免 LAN/WAN/LMT 争抢单核。
 
-## 组件职责
+## 4. 持久化、双备份与 Flash 降磨损机制
 
-| 组件 | 职责 | 不能做什么 |
-|---|---|---|
-| 内核 | `ip_forward`、包投递 | NAT、防火墙、连接跟踪 |
-| `natd` | NAT 改写、连接表、校验和 | 应答上游 ARP request |
-| `dnsmasq` | DHCP、DNS | 路由 |
-| `watchdog.sh` | 幂等收敛 | 不能判断"是否需要"，只能无脑重放 |
-| 宿主脚本 | VLAN、netns、sysctl | 容器内不能做 |
+V9200 宿主开机脚本 `start_dockerd.sh` 在特定条件下会清空 `/var/lib/docker/*`，且容器根文件系统为 tmpfs。因此持久化链路分三层设计：
+
+1. **开机入口（`/mnt/flash` 持久 ext4）**：`autostart.sh` 在 `rcS` 早期先补齐时区文件 `defaultzone`（避免静态链接的 `natd` 永久缓存 UTC）、恢复 SSH `authorized_keys`，再启动外层死循环守护拉起 `watchdog.sh` 与 `panel-port.sh`。
+2. **三副本防漂移**：
+   - 运行卷：`/var/lib/docker/volumes/openwrt-data/_data`（容器内 `/data`）
+   - 双 Flash 备份：`/mnt/flash/autotest/openwrt-backup` 与 `openwrt-backup-b`（每天对比 diff 写入 `backup-drift.txt`，有漂移则由 `faultd` 告警）
+   - 异盘备份：每天镜像一份到 `sda`（`/var/lib/router-backup`），防止 `/dev/sdb6` Flash 单点故障。
+3. **日志降磨损**：
+   - `watchdog.sh` 采用 **copy-truncate**（`tail > .cut && cat .cut > log`）截断超 1MB 日志，保住常驻进程已打开的 inode FD；
+   - Flash 日志镜像改为每小时一次、仅在源文件较新（`-nt`）时同步且单文件封顶 256KB，将原本 ~2.5 GB/天的无效 Flash 擦写压降 >99%。

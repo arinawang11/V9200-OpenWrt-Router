@@ -1,0 +1,14 @@
+#!/bin/sh
+# GET /api/faults —— 返回 faultd 采集的故障快照
+# faultd 在宿主侧写 /data/run/faults.json（容器内即 /data/run/faults.json）
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+F=$DATA/run/faults.json
+if [ ! -f "$F" ]; then
+    send_json '{"overall":"unknown","count":0,"items":[],"error":"faultd_not_running"}'
+    exit 0
+fi
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+cat "$F"
+printf '\n'

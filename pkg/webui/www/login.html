@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>V9200 - 登录</title>
+    <link rel="stylesheet" href="/static/css/login.css?v=1">
+    <link rel="stylesheet" href="/static/css/v9200.css?v=4">
+</head>
+<body onload="PageInit()">
+<table width="100%" border="0" cellspacing="0" cellpadding="0" class="login_page_layout_table">
+  <tr class="banner">
+    <td>
+      <table width="100%" border="0" cellpadding="0" cellspacing="0">
+        <tr>
+          <td align="left" class="loginbanner_left" style="display:flex;align-items:center;padding-left:25px;gap:20px">
+            <span class="v9200-badge">V9200</span>
+            <span style="font-family:Verdana,Arial,sans-serif;font-size:20px;font-weight:bold;color:#fff;text-shadow:1px 1px 2px rgba(0,0,0,0.4)">Snow Ridge P5962B ZXRAN V9200</span>
+            <span style="font-family:Verdana,Arial,sans-serif;font-size:12px;color:#b0c8df;padding-left:16px;border-left:1px solid #90a7c5">Router / DHCP / NTP Server</span>
+          </td>
+          <td align="right" class="loginbanner_right"></td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle"><br />
+      <table class="login_outer_table">
+      <tr>
+        <td id="login_prompt_td" height="50" colspan="3" align="center" valign="middle" class="login_title">
+            管理登录
+        </td>
+      </tr>
+      <tr>
+        <td colspan="3" align="center" valign="middle">
+            <table width="260" border="0" cellspacing="0" cellpadding="0">
+            <tr>
+              <td><table class="login_inner_table">
+                  <form id="form1" onsubmit="return false">
+                  <tr>
+                    <td id="username_td" width="85" height="30" align="left" class="login_title">用户名</td>
+                    <td width="140" align="left" valign="middle">
+                    <input name="name" size="20" maxlength="64" style="width:146px" tabindex="1" type="text" value="admin" onKeyDown="if(event.keyCode===13)doLogin()" autofocus>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td id="password_td" height="30" align="left" class="login_title">密码</td>
+                    <td height="15" align="left" valign="middle">
+                    <input name="pwd" size="20" maxlength="128" style="width:146px" tabindex="2" type="password" onKeyDown="if(event.keyCode===13)doLogin()">
+                    </td>
+                  </tr>
+                  </form>
+              </table></td>
+            </tr>
+        </table></td>
+      </tr>
+      <tr>
+        <td colspan="3" align="center" valign="middle">
+            <table width="300" border="0" cellspacing="0" cellpadding="0">
+            <tr>
+              <td height="30" align="center" valign="middle">
+                <input name="login_button" id="loginbtn" value="登录" class="bw" onclick="doLogin()" type="button" />
+              </td>
+            </tr>
+            <tr>
+              <td id="login-msg" align="center" style="font-family:Verdana,Arial,sans-serif;font-size:11px;color:#cc0000;height:20px"></td>
+            </tr>
+            </table></td>
+      </tr>
+    </table>
+    </td>
+  </tr>
+</table>
+
+<script>
+function PageInit() {
+    document.forms['form1'].addEventListener('submit', function(e) { e.preventDefault(); doLogin(); });
+}
+
+function doLogin() {
+    var user = document.forms['form1'].name.value.trim();
+    var pass = document.forms['form1'].pwd.value;
+    var msg = document.getElementById('login-msg');
+    msg.textContent = '';
+    if (!user) { msg.textContent = '请输入用户名'; return; }
+    if (!pass) { msg.textContent = '请输入密码'; return; }
+
+    var body = 'user=' + encodeURIComponent(user) + '&pass=' + encodeURIComponent(pass);
+    fetch('/api/login', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: body
+    }).then(function(r) { return r.json(); })
+    .then(function(d) {
+        if (d && d.ok) {
+            window.location.href = '/';
+        } else {
+            msg.textContent = (d && d.error) ? d.error : '登录失败';
+            document.forms['form1'].pwd.value = '';
+        }
+    }).catch(function() {
+        msg.textContent = '网络错误，无法连接设备';
+    });
+}
+</script>
+</body>
+</html>

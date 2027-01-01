@@ -1,0 +1,280 @@
+/* V9200 补充样式：工业风格管理台补充样式，只补品牌徽标与少量布局修正 */
+
+/* 品牌徽标（替代 Intel logo，避免在 ZTE 设备上使用他厂商标） */
+.v9200-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 44px;
+    min-width: 92px;
+    padding: 0 12px;
+    border: 2px solid rgba(255, 255, 255, 0.75);
+    border-radius: 3px;
+    font-family: Verdana, Arial, sans-serif;
+    font-size: 20px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    color: #ffffff;
+    text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.4);
+    flex-shrink: 0;
+}
+
+.intel-logo {
+    display: block;
+    height: 46px;          /* 与右侧 V9200 徽标(44px)等高，banner 会随之撑开 */
+    width: auto;
+    filter: brightness(0) invert(1);
+}
+
+/* 表格里长内容（路由、配置）换行 */
+.port-table td { word-break: break-all; }
+
+/* 状态点：补 na 状态 */
+.status-na { background: #999; }
+
+/* 顶部右侧的登录信息 */
+.menubar-right .topmenu_text { color: #0860A8; }
+
+/* 空态提示 */
+.empty-hint {
+    text-align: center;
+    padding: 12px;
+    color: #666;
+    font-size: 10px;
+}
+
+/* ---------- 顶部故障告警条 ---------- */
+.fault-bar {
+    margin: 0;
+    padding: 8px 14px;
+    font-size: 11px;
+    line-height: 1.6;
+    border-bottom: 2px solid;
+}
+.fault-critical { background: #fff0f0; border-color: #cc0000; color: #990000; }
+.fault-warning  { background: #fffaf0; border-color: #ff9900; color: #7a4a00; }
+.fault-info     { background: #f0f6ff; border-color: #3399cc; color: #074a78; }
+.fault-head { font-weight: bold; }
+.fault-bar ul { margin: 4px 0 0 0; padding-left: 18px; }
+.fault-bar li { margin: 1px 0; }
+.fault-sev {
+    display: inline-block;
+    min-width: 30px;
+    text-align: center;
+    padding: 0 4px;
+    margin-right: 4px;
+    border-radius: 2px;
+    color: #fff;
+    font-size: 10px;
+}
+.fault-sev-critical { background: #cc0000; }
+.fault-sev-warning  { background: #ff9900; }
+.fault-sev-info     { background: #3399cc; }
+.fault-age { color: #666; font-size: 10px; }
+.fault-sw { margin-top: 4px; color: #333; font-size: 10px; }
+
+/* ---------- 面板状态区 (Intel S2600 BMC 风格) ---------- */
+/* 形态取自 Intel/AMI BMC web console 的传感器与端口区:
+   浅灰底板、1px 硬边框、无圆角、标题条灰色渐变、方块 LED、等宽数值。
+   关键差别: 状态只由 LED 表达, 整块不染色 (BMC 不会把整行刷绿/刷红)。 */
+.pm-panel {
+    background: #e9ecef;
+    border: 1px solid #9aa4ad;
+    border-top: 2px solid #5b6770;
+    padding: 8px;
+}
+.pm-grid {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(84px, 1fr));
+    gap: 4px;
+}
+@media (max-width: 1000px) {
+    .pm-grid { grid-template-columns: repeat(4, minmax(84px, 1fr)); }
+}
+@media (max-width: 560px) {
+    .pm-grid { grid-template-columns: repeat(2, minmax(84px, 1fr)); }
+}
+.pm-tile {
+    display: flex;
+    flex-direction: column;
+    min-height: 66px;
+    box-sizing: border-box;
+    background: #fbfcfd;
+    border: 1px solid #a7b0b8;
+    border-top-color: #ffffff;
+    border-left-color: #ffffff;
+}
+.pm-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 2px 5px;
+    background: linear-gradient(#e7eaec, #ccd3d9);
+    border-bottom: 1px solid #a7b0b8;
+    font-size: 10px;
+    font-weight: bold;
+    color: #2b3238;
+    letter-spacing: 0.2px;
+}
+.pm-head span:last-child { font-weight: normal; color: #5b6770; font-size: 9px; }
+.pm-body { padding: 4px 5px 5px; flex: 1; }
+.pm-line { display: flex; align-items: center; gap: 5px; }
+.pm-led {
+    width: 8px; height: 8px;
+    flex: 0 0 auto;
+    background: #9aa4ad;
+    border: 1px solid #5b6770;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+.pm-up .pm-led   { background: #22a13a; border-color: #146b25; }
+.pm-down .pm-led { background: #cf2b2b; border-color: #7f1414; }
+.pm-warn .pm-led { background: #e0a100; border-color: #8a6200; }
+.pm-speed {
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-size: 11px;
+    font-weight: bold;
+    color: #1a1f23;
+}
+.pm-sub {
+    margin-top: 3px;
+    font-size: 9px;
+    color: #5b6770;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* 流量行: 当前速率(主) + 自开机累计(次)。等宽字体避免数字跳动时抖动。
+   带 id 是为了 5 秒局部刷新只改这一行, 不重建整页。 */
+.pm-io {
+    margin-top: 3px;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-size: 9px;
+    white-space: nowrap;
+}
+.pm-io-rate { color: #1a1f23; font-weight: bold; font-size: 10px; }
+.pm-io-sum  { color: #5b6770; }
+.pm-io-na   { color: #9aa4ad; font-style: italic; }
+.pm-tile.pm-down .pm-io-rate,
+.pm-tile.pm-down .pm-io-sum { color: #8a949c; }
+
+/* 顶栏右侧: 刷新状态 + 主机信息 */
+.refresh-state {
+    display: inline-block;
+    margin-right: 10px;
+    padding: 1px 6px;
+    font-size: 9px;
+    border-radius: 2px;
+}
+.refresh-state.ok     { background: rgba(255, 255, 255, 0.18); color: #e8f0f8; }
+.refresh-state.paused { background: #c47b12; color: #ffffff; font-weight: bold; }
+.header-info {
+    font-size: 9px;
+    color: #dfe8f2;
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+}
+
+/* ---------- ARP 绑定操作 ---------- */
+/* 与 BMC 面板同源：直角、1px 硬边框、灰色渐变，不用圆角胶囊按钮 */
+.btn-mini {
+    padding: 1px 8px;
+    font-family: Verdana, Arial, sans-serif;
+    font-size: 10px;
+    line-height: 16px;
+    color: #1a1f23;
+    background: linear-gradient(#f7f8f9, #dfe4e8);
+    border: 1px solid #8d979f;
+    cursor: pointer;
+}
+.btn-mini:hover { background: linear-gradient(#ffffff, #cdd4da); }
+.btn-mini:active { background: #c6cdd3; border-color: #5b6770; }
+
+/* 主机表排序工具栏 */
+.host-toolbar {
+    margin-bottom: 6px;
+    font-size: 10px;
+}
+.host-sort {
+    padding: 1px 4px;
+    font-family: Verdana, Arial, sans-serif;
+    font-size: 10px;
+    color: #1a1f23;
+    background: #fff;
+    border: 1px solid #8d979f;
+}
+
+.arp-form {
+    margin-top: 8px;
+    padding: 6px 8px;
+    background: #e9ecef;
+    border: 1px solid #9aa4ad;
+    font-size: 10px;
+}
+.arp-form-label { font-weight: bold; color: #2b3238; margin-right: 6px; }
+.arp-form input {
+    width: 130px;
+    margin-right: 6px;
+    padding: 1px 4px;
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-size: 10px;
+    border: 1px solid #8d979f;
+    background: #fff;
+}
+
+/* ---------- 交换机配置下发 ---------- */
+/* 与 ARP 表单同源：灰底、硬边框、monospace 输入，避免和只读表格混淆 */
+.sw-cfg {
+    padding: 6px 8px;
+    background: #e9ecef;
+    border: 1px solid #9aa4ad;
+    font-size: 10px;
+}
+.sw-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    margin-bottom: 5px;
+}
+.sw-row > label {
+    width: 32px;
+    font-weight: bold;
+    color: #2b3238;
+    flex: 0 0 32px;
+}
+.sw-row input {
+    padding: 1px 4px;
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-size: 10px;
+    border: 1px solid #8d979f;
+    background: #fff;
+}
+.sw-hint { font-size: 9px; color: #6b757d; }
+.sw-result { margin-top: 4px; }
+.sw-wait { color: #555; }
+.sw-ok   { color: #007a00; font-weight: bold; }
+.sw-bad  { color: #b00000; font-weight: bold; }
+.sw-bk   { font-weight: normal; font-size: 9px; color: #666; }
+.sw-pend {
+    margin: 3px 0 0;
+    padding: 3px 6px;
+    color: #6a4a00;
+    background: #fff6d8;
+    border: 1px solid #d3b06a;
+    font-size: 9px;
+}
+.sw-out {
+    margin: 4px 0 0;
+    padding: 5px 7px;
+    max-height: 260px;
+    overflow: auto;
+    background: #1e2529;
+    color: #cfe3d6;
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-size: 9px;
+    line-height: 1.35;
+    white-space: pre;
+    border: 1px solid #5b6770;
+}

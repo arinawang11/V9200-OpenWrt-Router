@@ -1,0 +1,56 @@
+#!/bin/sh
+# GET /api/system —— 系统概览
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+KERNEL=$(uname -r 2>/dev/null)
+UP=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+LOAD=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)
+NOW=$(TZ=CST-8 date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+
+BOARD=$(ubus call system board 2>/dev/null)
+HOSTNAME=$(printf '%s' "$BOARD" | sed -n 's/.*"hostname":[ ]*"\([^"]*\)".*/\1/p')
+[ -n "$HOSTNAME" ] || HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null)
+MODEL=$(printf '%s' "$BOARD" | sed -n 's/.*"model": "\([^"]*\)".*/\1/p')
+DIST=$(printf '%s' "$BOARD" | sed -n 's/.*"distribution": "\([^"]*\)".*/\1/p')
+VER=$(printf '%s' "$BOARD" | sed -n 's/.*"version": "\([^"]*\)".*/\1/p')
+REV=$(printf '%s' "$BOARD" | sed -n 's/.*"revision": "\([^"]*\)".*/\1/p')
+
+MEM_TOTAL=$(awk '/^MemTotal/{print $2 * 1024}' /proc/meminfo 2>/dev/null)
+MEM_AVAIL=$(awk '/^MemAvailable/{print $2 * 1024}' /proc/meminfo 2>/dev/null)
+[ -n "$MEM_TOTAL" ] || MEM_TOTAL=0
+[ -n "$MEM_AVAIL" ] || MEM_AVAIL=0
+MEM_USED=$((MEM_TOTAL - MEM_AVAIL))
+MEM_PCT=$(awk -v u="$MEM_USED" -v t="$MEM_TOTAL" 'BEGIN{printf (t > 0 ? "%.1f" : "0"), u * 100 / t}')
+
+DISK_TOTAL=$(df -k /data 2>/dev/null | awk 'NR==2{print $2 * 1024}')
+DISK_FREE=$(df -k /data 2>/dev/null | awk 'NR==2{print $4 * 1024}')
+[ -n "$DISK_TOTAL" ] || DISK_TOTAL=0
+[ -n "$DISK_FREE" ] || DISK_FREE=0
+DISK_USED=$((DISK_TOTAL - DISK_FREE))
+DISK_PCT=$(awk -v u="$DISK_USED" -v t="$DISK_TOTAL" 'BEGIN{printf (t > 0 ? "%.1f" : "0"), u * 100 / t}')
+
+PWR_JSON=$(cat /var/run/hwm-power.json 2>/dev/null)
+PWR=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"power":\([0-9.]*\).*/\1/p')
+VOLT=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"voltage":\([0-9.]*\).*/\1/p')
+PWR_ONLINE=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"online":\([a-z]*\).*/\1/p')
+TEMP=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"cpu_temp":\([0-9.]*\).*/\1/p')
+BRD_T=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"board_temp":\([0-9.]*\).*/\1/p')
+PSU_T=$(printf '%s' "$PWR_JSON" | sed -n 's/.*"psu_temp":\([0-9.]*\).*/\1/p')
+
+if [ -z "$TEMP" ]; then
+    TEMP_RAW=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
+    TEMP=$(awk -v t="${TEMP_RAW:-0}" 'BEGIN{printf "%.1f", t / 1000}')
+fi
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"hostname":%s,"model":%s,"distribution":%s,"version":%s,"revision":%s,"kernel":%s,' \
+    "$(jstr "$HOSTNAME")" "$(jstr "${MODEL:-V9200}")" "$(jstr "$DIST")" "$(jstr "$VER")" "$(jstr "$REV")" "$(jstr "$KERNEL")"
+printf '"uptime":%s,"uptime_s":%s,"now":%s,"load":%s,' \
+    "$(jstr "$(hup "${UP:-0}")")" "${UP:-0}" "$(jstr "$NOW")" "$(jstr "$LOAD")"
+printf '"memory":{"total":%s,"used":%s,"pct":%s,"text":%s},' \
+    "${MEM_TOTAL}" "${MEM_USED}" "${MEM_PCT}" "$(jstr "$(hsize "$MEM_USED") / $(hsize "$MEM_TOTAL")")"
+printf '"disk":{"total":%s,"used":%s,"pct":%s,"text":%s},' \
+    "${DISK_TOTAL}" "${DISK_USED}" "${DISK_PCT}" "$(jstr "$(hsize "$DISK_USED") / $(hsize "$DISK_TOTAL")")"
+printf '"temp_c":%s,"board_temp_c":%s,"psu_temp_c":%s,"power_w":%s,"voltage_v":%s,"power_online":%s}\n' \
+    "${TEMP:-0}" "${BRD_T:-null}" "${PSU_T:-null}" "${PWR:-0}" "${VOLT:-0}" "$([ "$PWR_ONLINE" = "true" ] && echo true || echo false)"

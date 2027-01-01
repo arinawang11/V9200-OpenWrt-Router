@@ -1,0 +1,88 @@
+#!/bin/sh
+# GET  /api/switch-cfg                    -> {"backups":["running-20261104-061233.txt",...]}
+# POST /api/switch-cfg  op=..&...         -> 交换机配置执行结果
+#
+# 本 CGI **不直接连交换机**：容器到不了 192.168.10.2。它只把请求落成
+# $DATA/run/switch-cmd/<id>.req，由宿主上的 switch_cfgd.sh 取走执行，
+# 结果写成同目录的 <id>.out。命令拼装与参数校验在宿主侧
+# $DATA/bin/switch_cfgd.py 里（白名单 + 写前备份 + 上行口保护）。
+#
+# 这里只做三件事：鉴权、字段白名单、等待结果。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+SPOOL=$DATA/run/switch-cmd
+BACKUP=$DATA/etc/switch-backup
+mkdir -p "$SPOOL" "$BACKUP" 2>/dev/null
+
+METHOD=${REQUEST_METHOD:-GET}
+
+if [ "$METHOD" != "POST" ]; then
+    # 备份列表（新到旧）
+    OUT=""
+    for f in $(ls -1t "$BACKUP" 2>/dev/null | head -20); do
+        SZ=$(wc -c < "$BACKUP/$f" 2>/dev/null | tr -d ' ')
+        OUT="$OUT${OUT:+,}{\"file\":$(jstr "$f"),\"bytes\":${SZ:-0}}"
+    done
+    send_json "{\"backups\":[$OUT]}"
+    exit 0
+fi
+
+read_body
+
+# 字段清洗: 去掉 CR/LF。请求文件是"一行一个 key=value"，换行会被解析成
+# 额外字段，等于让表单能篡改 op。
+clean() { printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
+
+OP=$(clean "$(form_val op)")
+case "$OP" in
+    vlan_create|vlan_delete|vlan_access|vlan_trunk|port_desc|port_state|save|backup) ;;
+    *) die_json "不支持的操作: $OP" ;;
+esac
+
+VLAN=$(clean "$(form_val vlan)")
+NAME=$(clean "$(form_val name)")
+PORTS=$(clean "$(form_val ports)" | tr -d ' ')
+ACTION=$(clean "$(form_val action)")
+TEXT=$(clean "$(form_val text)")
+STATE=$(clean "$(form_val state)")
+FORCE=$(clean "$(form_val force)")
+
+# 粗校验放在这里，给出即时反馈；权威校验仍在宿主侧（白名单 + 端口存在性）
+case "$VLAN" in ''|*[!0-9]*) [ -z "$VLAN" ] || die_json "VLAN 必须是数字" ;; esac
+
+ID="$(date +%s)-$$"
+REQ="$SPOOL/$ID.req"
+OUT="$SPOOL/$ID.out"
+
+{
+    printf 'op=%s\n' "$OP"
+    printf 'vlan=%s\n' "$VLAN"
+    printf 'name=%s\n' "$NAME"
+    printf 'ports=%s\n' "$PORTS"
+    printf 'action=%s\n' "$ACTION"
+    printf 'text=%s\n' "$TEXT"
+    printf 'state=%s\n' "$STATE"
+    printf 'force=%s\n' "$FORCE"
+} > "$REQ.tmp" && mv -f "$REQ.tmp" "$REQ" || die_json "无法写入任务队列"
+
+# 等待宿主执行：先等 90 s 出结果，超时把请求撤回，避免后台晚到再改一次。
+# 90 s 的构成: 登录 ~3 s + 写前备份 show running-config ~5 s + 命令 +
+# copy running-config startup-config（会问 y/n，交换机可能耗时数秒）~
+# 另加复核 show ~5 s。旧值 45 s 会在保存阶段被截断，页面报超时而交换机其实改了。
+i=0
+while [ "$i" -lt 90 ]; do
+    [ -f "$OUT" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+
+if [ -f "$OUT" ]; then
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+    cat "$OUT"
+    printf '\n'
+    rm -f "$OUT"
+else
+    rm -f "$REQ"
+    send_json '{"ok":false,"error":"交换机无响应（90 秒超时）。确认 switch_cfgd 守护在宿主上运行、且 192.168.10.2 可 telnet。"}'
+fi

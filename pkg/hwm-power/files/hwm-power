@@ -1,0 +1,180 @@
+#!/bin/sh
+# hwm-power - ZTE V9200 板级功率与硬件温度采集 (8068 BspHttpd)
+#
+# API:
+#   GET /board/get_vpd_vol_n_pow?slot=5        -> 12 字节 = 3 x float32 LE: [输入电压 V, 输入功率 W, 保留]
+#   GET /board/cpu_core_temp_get               -> 4 字节 uint32 LE: CPU 核心温度 (C)
+#   GET /board/temperature                     -> ASCII: 主板/机箱温度 (C)
+#   GET /board/get_vpd_temp?slot=5&chipid=0    -> 1 字节 uint8: 电源板温度 (C)
+#
+# 用法:
+#   hwm-power read      单次读数 "电压 功率"
+#   hwm-power json      单次读数 JSON
+#   hwm-power status    读 daemon 写入的状态文件
+#   hwm-power daemon    前台循环采样 (由 startup.sh 托管)
+#   hwm-power selftest  自检 (URL/工具链/解析)
+
+uci_get() {
+    uci -q get "hwm-power.main.$1" 2>/dev/null || echo "$2"
+}
+
+HOST=${HWM_POWER_HOST:-$(uci_get host 127.0.0.1)}
+PORT=${HWM_POWER_PORT:-$(uci_get port 8068)}
+SLOT=${HWM_POWER_SLOT:-$(uci_get slot 5)}
+INTERVAL=${HWM_POWER_INTERVAL:-$(uci_get interval 5)}
+STATUS_FILE=/var/run/hwm-power.json
+
+BASE="http://$HOST:$PORT"
+URL="$BASE/board/get_vpd_vol_n_pow?slot=$SLOT"
+
+fetch_url() {
+    u="$1"
+    if command -v wget >/dev/null 2>&1; then
+        wget -q -T 3 -O - "$u" 2>/dev/null && return 0
+    fi
+    if command -v uclient-fetch >/dev/null 2>&1; then
+        uclient-fetch -q -T 3 -O - "$u" 2>/dev/null && return 0
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        curl -s -m 3 "$u" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+fetch_raw() {
+    fetch_url "$URL"
+}
+
+bytes_to_dec() {
+    if command -v hexdump >/dev/null 2>&1; then
+        hexdump -v -e '1/1 "%u\n"'
+    elif command -v od >/dev/null 2>&1; then
+        od -An -tu1 | tr -s ' ' '\n' | sed '/^$/d'
+    else
+        return 1
+    fi
+}
+
+bytes_to_hex() {
+    if command -v hexdump >/dev/null 2>&1; then
+        hexdump -v -e '1/1 "%02x "'
+    elif command -v od >/dev/null 2>&1; then
+        od -An -tx1
+    fi
+}
+
+parse_f32() {
+    bytes_to_dec | awk '
+    function f32(b0, b1, b2, b3,   u, s, e, m, v) {
+        u = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+        s = int(u / 2147483648)
+        e = int(u / 8388608) % 256
+        m = u % 8388608
+        if (e == 0)
+            v = m * 2 ^ -149
+        else if (e == 255)
+            v = 0
+        else
+            v = (1 + m / 8388608) * 2 ^ (e - 127)
+        return s ? -v : v
+    }
+    {
+        for (i = 1; i <= NF; i++) {
+            n++; b[n] = $i
+            if (n == 12) {
+                printf "%.2f %.2f\n", f32(b[1], b[2], b[3], b[4]), f32(b[5], b[6], b[7], b[8])
+                done = 1
+                exit
+            }
+        }
+    }
+    END { if (!done) exit 1 }'
+}
+
+read_cpu_temp() {
+    fetch_url "$BASE/board/cpu_core_temp_get" | bytes_to_dec | awk '
+    { for (i = 1; i <= NF; i++) b[++n] = $i }
+    END {
+        if (n >= 4) {
+            v = b[1] + b[2]*256 + b[3]*65536 + b[4]*16777216
+            if (v > 0 && v < 150) printf "%d\n", v
+        }
+    }'
+}
+
+read_board_temp() {
+    fetch_url "$BASE/board/temperature" | tr -cd '0-9.-' | awk '
+    NF { v = $1 + 0; if (v > 0 && v < 150) printf "%.1f\n", v }'
+}
+
+read_psu_temp() {
+    fetch_url "$BASE/board/get_vpd_temp?slot=$SLOT&chipid=0" | bytes_to_dec | awk '
+    { for (i = 1; i <= NF; i++) b[++n] = $i }
+    END {
+        if (n >= 1 && b[1] > 0 && b[1] < 150) printf "%d\n", b[1]
+    }'
+}
+
+cmd_read() {
+    fetch_raw | parse_f32
+}
+
+cmd_json() {
+    line=$(fetch_raw | parse_f32 2>/dev/null)
+    ct=$(read_cpu_temp 2>/dev/null)
+    bt=$(read_board_temp 2>/dev/null)
+    pt=$(read_psu_temp 2>/dev/null)
+    extras=""
+    [ -n "$ct" ] && extras="$extras,\"cpu_temp\":$ct"
+    [ -n "$bt" ] && extras="$extras,\"board_temp\":$bt"
+    [ -n "$pt" ] && extras="$extras,\"psu_temp\":$pt"
+    if [ -n "$line" ]; then
+        set -- $line
+        printf '{"online":true,"voltage":%s,"power":%s%s,"ts":%d}\n' "$1" "$2" "$extras" "$(date +%s)"
+    else
+        printf '{"online":false%s,"ts":%d}\n' "$extras" "$(date +%s)"
+    fi
+}
+
+cmd_status() {
+    [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE" || echo '{"online":false}'
+}
+
+cmd_daemon() {
+    while :; do
+        cmd_json > "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+        sleep "$INTERVAL"
+    done
+}
+
+cmd_selftest() {
+    echo "配置: host=$HOST port=$PORT slot=$SLOT interval=${INTERVAL}s"
+    echo "URL : $URL"
+    printf '工具: '
+    for t in wget uclient-fetch curl hexdump od awk; do
+        command -v "$t" >/dev/null 2>&1 && printf '%s=OK ' "$t" || printf '%s=MISSING ' "$t"
+    done
+    echo
+    tmp=/tmp/hwm-power.raw.$$
+    if ! fetch_raw > "$tmp" || [ ! -s "$tmp" ]; then
+        echo "取数失败"
+        rm -f "$tmp"
+        return 1
+    fi
+    echo -n "原始: "; bytes_to_hex < "$tmp" | tr -d '\n'; echo
+    echo -n "解析: "; parse_f32 < "$tmp" || echo "解析失败"
+    rm -f "$tmp"
+    echo "温度: cpu=$(read_cpu_temp)C board=$(read_board_temp)C psu=$(read_psu_temp)C"
+}
+
+case "$1" in
+    read)     cmd_read ;;
+    json)     cmd_json ;;
+    status)   cmd_status ;;
+    daemon)   cmd_daemon ;;
+    selftest) cmd_selftest ;;
+    *)
+        echo "用法: $0 {read|json|status|daemon|selftest}" >&2
+        exit 1
+        ;;
+esac

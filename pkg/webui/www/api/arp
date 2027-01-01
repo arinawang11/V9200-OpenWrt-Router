@@ -1,0 +1,112 @@
+#!/bin/sh
+# GET  /api/arp                      -> {"bindings":[{"ip","mac"}]}
+# POST /api/arp  action=bind|unbind&ip=..&mac=..
+#
+# 静态 ARP 绑定 = 内核邻居表里的 NUD_PERMANENT 条目，只作用于 br-lan。
+# 持久化在 $DATA/etc/arp-static.conf（每行 "<ip> <mac>"），由
+# $DATA/bin/arp-static.sh 在 startup.sh 里重放（容器 netns 重建后条目会丢）。
+#
+# 只允许 192.168.10.0/24：绑到 WAN/LMT/隧道口既无意义，又可能切断管理通道。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+FILE=$DATA/etc/arp-static.conf
+DEV=br-lan
+
+# 容器的 BusyBox ip 只有 neigh show|flush，没有 add/replace/del；
+# 因此随 webui 一起带一份 OpenWrt ip-full（$DATA/pkg/iproute2）通过 LD_LIBRARY_PATH 调用。
+IPBIN=$DATA/pkg/iproute2/ip-full
+if [ -x "$IPBIN" ]; then
+    ipn() { LD_LIBRARY_PATH=$DATA/pkg/iproute2/lib "$IPBIN" "$@"; }
+else
+    ipn() { ip "$@"; }
+fi
+
+valid_ip() {
+    case "$1" in
+        192.168.10.*) ;;
+        *) return 1 ;;
+    esac
+    printf '%s' "$1" | awk -F. '
+        NF != 4 { exit 1 }
+        { for (i = 1; i <= 4; i++) {
+              if ($i !~ /^[0-9]+$/ || $i < 0 || $i > 255) exit 1
+          } }
+        { exit 0 }'
+}
+
+valid_mac() {
+    printf '%s' "$1" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
+}
+
+norm_mac() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
+
+ensure_file() {
+    [ -f "$FILE" ] || printf '# ARP 静态绑定: <ip> <mac>  (由 webui /api/arp 维护)\n' > "$FILE"
+}
+
+# 文件里去掉指定 ip（可选同时去掉指定 mac）
+drop_entry() {
+    awk -v ip="$1" -v mac="$2" '$1 != ip && (mac == "" || tolower($2) != mac)' "$FILE" > "$FILE.tmp" \
+        && mv "$FILE.tmp" "$FILE"
+}
+
+if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+    ensure_file
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+    printf '{"bindings":['
+    first=1
+    while read -r ip mac role rest; do
+        case "$ip" in ''|\#*) continue ;; esac
+        [ -n "$mac" ] || continue
+        [ $first -eq 1 ] || printf ','
+        first=0
+        printf '{"ip":%s,"mac":%s,"role":%s}' "$(jstr "$ip")" "$(jstr "$mac")" "$(jstr "$role")"
+    done < "$FILE"
+    printf ']}\n'
+    exit 0
+fi
+
+read_body
+action=$(form_val action)
+ip=$(form_val ip)
+mac=$(norm_mac "$(form_val mac)")
+
+case "$action" in
+    bind)
+        valid_ip "$ip" || die_json "非法 IP（只允许 192.168.10.0/24）"
+        valid_mac "$mac" || die_json "非法 MAC"
+        ensure_file
+        if ipn neigh replace "$ip" lladdr "$mac" nud permanent dev "$DEV" 2>/dev/null; then
+            OLDROLE=$(awk -v i="$ip" '$1 == i { print $3; exit }' "$FILE" 2>/dev/null)
+            drop_entry "$ip" ""
+            if [ -n "$OLDROLE" ]; then
+                printf '%s %s %s\n' "$ip" "$mac" "$OLDROLE" >> "$FILE"
+            else
+                printf '%s %s\n' "$ip" "$mac" >> "$FILE"
+            fi
+            send_json "{\"ok\":true,\"action\":\"bind\",\"ip\":$(jstr "$ip"),\"mac\":$(jstr "$mac")}"
+        else
+            die_json "内核拒绝该条目（br-lan 未就绪？）"
+        fi
+        ;;
+    unbind)
+        valid_ip "$ip" || die_json "非法 IP（只允许 192.168.10.0/24）"
+        ensure_file
+        ipn neigh del "$ip" dev "$DEV" 2>/dev/null
+        drop_entry "$ip" ""
+        send_json "{\"ok\":true,\"action\":\"unbind\",\"ip\":$(jstr "$ip")}"
+        ;;
+    del)
+        # 删除 ARP 条目：动态条目直接清掉，下次通信时重新学习；
+        # 若该 IP 在静态绑定表里，一并删掉，避免重启重放又复活。
+        valid_ip "$ip" || die_json "非法 IP（只允许 192.168.10.0/24）"
+        ensure_file
+        ipn neigh del "$ip" dev "$DEV" 2>/dev/null
+        drop_entry "$ip" ""
+        send_json "{\"ok\":true,\"action\":\"del\",\"ip\":$(jstr "$ip")}"
+        ;;
+    *)
+        die_json "未知 action"
+        ;;
+esac

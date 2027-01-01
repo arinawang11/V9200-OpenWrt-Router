@@ -1,0 +1,7 @@
+# Optional Core Switch (Dell OS6 Telnet) credentials for switch_poll / switch_cfgd / faultd
+# Deploy to: /data/etc/switch.cred  (chmod 600!)
+# Line 1: username
+# Line 2: password (also used for enable)
+#
+# admin
+# replace-with-your-switch-password

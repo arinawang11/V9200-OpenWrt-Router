@@ -1,0 +1,7 @@
+# Inbound DNAT port-forwarding rules consumed by scripts/host/nat-up.sh
+# Deploy to: /data/etc/nat-forward.conf
+# Format: tcp|udp:<EXT_PORT>:<LAN_IP>:<LAN_PORT>
+# Only RFC 1918 LAN destinations are accepted.
+#
+# tcp:8443:192.168.10.10:443
+# udp:51820:192.168.10.20:51820

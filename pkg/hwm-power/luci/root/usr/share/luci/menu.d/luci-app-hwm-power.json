@@ -1,0 +1,13 @@
+{
+	"admin/status/hwm-power": {
+		"title": "V9200 功率",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "hwm-power/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-hwm-power" ]
+		}
+	}
+}

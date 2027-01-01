@@ -2,39 +2,61 @@
 
 [English](README.md) | **简体中文**
 
-我用一台中兴 V9200 做了软路由。原厂系统和内核都保留，没刷机，也没改分区。OpenWrt 跑在 Docker 里。这是当时留下的笔记和实验脚本，不是一套完整的安装包。
+把一台 **中兴 ZXRAN V9200**（5G BBU 机框 + **VSWD1** Intel Atom P5962B Snow Ridge 主控交换板）改造成长期服役的软路由、离线 Stratum-1 GNSS+OCXO NTP 服务器与统一网关——全程保留原厂固件与内核（`4.19.82-rt30`，未开启 `CONFIG_NETFILTER`），不刷机、不破坏原厂分区，通过 Docker 叠加 **OpenWrt 24.10.8** 运行。
 
-## 这台机器现在用哪套配置
+> **v2 完整重构（2027-01-01）**：取代早期 VLAN 16（`eth16.16`）实验稿，整理并全量脱敏了当前真机长期服役的通用生产套件（`verify_boot.sh` 59 项全绿）：`wan100` macvlan 用户态 NAT、前面板 **ETH1–ETH4 四口即插即用 LAN**（ASIC 硬件直通 + 软桥端口隔离防回灌）、CPU/IRQ 性能调优、离线 GNSS+OCXO 授时、板级传感器与故障守护、无 netfilter 威胁情报拦截与设备隔离、纯开源统一网关 Web 管理台，以及防 Flash 磨损的双备份持久化机制。
 
-2026 年 11 月 28 日 17:43 UTC，我从 LAN 侧 SSH 进 OpenWrt 24.10.8 看了一眼：`wan100@eth16` 有链路，WAN 地址是 `/32`，默认路由走 `tun0`。容器里没有 `eth16.16`。
+## 核心能力一览
 
-物理 WAN 接在 VSWD1 的 ETH5，也就是这台机器上的 `eth16`。交换侧走原厂 VLAN 100；`wan100` 是挂在 `eth16` 上的 macvlan，并不是 Linux 建的 VLAN 100 子接口。[真机记录](docs/field-notes.md)里有这次巡检的细节，也有之前的冷启动和出网记录。这次只查了容器里的状态，没另外测公网连通性。
+| 子系统 | 对应文件 | 核心特点 |
+|---|---|---|
+| **用户态 NAT** | `scripts/host/nat-up.sh` + `nat.py`（或自编译 C 版 `natd`） | 绕开原厂内核无 `CONFIG_NETFILTER` 限制；WAN `/32` + `rp_filter=1` 避免内核误回 RST；自动校验 `ifindex` 与 MAC 不变量；支持 `--forward` 入向 DNAT 端口转发 |
+| **四口即插即用 LAN** | `scripts/host/panel-port.sh` + `setup-host.sh` | 将 `ETH1–ETH4`（`eth19`/`eth18`/`eth7`/`eth100`）统一接入 `br-lan` 原厂 VLAN 100 平面，LAN 四口间在交换芯片开启硬件 egress 直通、与 WAN（`ETH5`/lgport 50）双向严格隔离；软桥成员全开 `isolated=on` 根治 CPU0 FDB 回灌毒化；锁定 CPU `performance` 并把 6 路 `ice_sw` 硬中断分核绑定 |
+| **冷启动自愈与降磨损** | `autostart.sh` + `watchdog.sh` + `startup.sh` + `verify_boot.sh` | 应对原厂 `start_dockerd.sh` 开机清空 `/var/lib/docker`，自动从两份 Flash 备份恢复整卷并每日镜像到 `sda`；日志 copy-truncate 防 FD 断链 + 按小时脏写同步（Flash 写入量降 >99%）；开机 59 项只读验收脚本 |
+| **离线 Stratum-1 授时** | `scripts/time/*` + `pkg/gnss-status/` | 板载 GNSS + OCXO 驯服系统时钟（`ptp2sys.py` + `gnss-sync.py`）+ HTTP Date 开机粗对时（`bootclock.sh`，弥补失效 CMOS RTC）；对外提供 UDP 123 Stratum-1 NTP |
+| **硬件传感与故障守护** | `pkg/hwm-power/` + `scripts/monitoring/faultd.py` | 经板级接口（`:8068`）实时采集 CPU 温度、输入电压/功耗、内存与磁盘；5s 快循环 + 60s 慢循环统一输出到 Web 顶栏告警条、Dropbear SSH 登录 Banner 与局域网 Syslog 广播 |
+| **无 netfilter 安全防护** | `scripts/security/*` | 不依赖 `iptables`，利用内核 `blackhole` 路由（`ip -force -batch` 1–2 秒下发近万条 Spamhaus DROP / Feodo C2 规则）+ DNS Sinkhole + 策略路由单机隔离（`ip rule` + 独立路由表 `300+N`） |
+| **统一网关 Web 管理台** | `pkg/webui/` | 零框架、零第三方版权图片的纯 HTML/CSS/JS + BusyBox CGI：Dashboard、Ports、Switch、Network/ARP、DHCP、Time/GNSS、Services、Security、System 全覆盖 |
+| **核心交换机联动（可选）** | `scripts/monitoring/switch_{poll,cfgd}.*` | Dell OS6 常驻 Telnet 会话只读采集（不冲爆交换机日志环）+ 写前必备份 `running-config` 的白名单配置下发器，凭据独立存放在 600 权限 `switch.cred` |
 
-**仓库里的脚本写于更早的 VLAN 16 实验，别用它们覆盖已经在跑 `wan100` 的设备。**
+## 目录结构
 
-## 为什么要在用户态做 NAT
+```text
+├── configs/                 # 配置模板（v9200.env、dnsmasq、静态 ARP、DNAT、switch.cred）
+├── docs/
+│   ├── architecture.md      # 宿主/容器架构、VLAN 100 + isolated=on 防回灌原理、持久化设计
+│   ├── hardware.md          # VSWD1 Snow Ridge 硬件解析、ETH1–ETH5 + LMT 映射、25G/100G 与槽位说明
+│   ├── natd-internals.md    # 用户态 NAT 原理（/32、rp_filter、ifindex 校验、DNAT）
+│   ├── subsystems.md        # GNSS+OCXO 授时、HWM 传感、faultd、无 netfilter 威胁情报、Web UI、交换机联动
+│   ├── deployment.md        # 完整冷启动部署与备份手册
+│   ├── field-notes.md       # 现网真机实测与验收记录
+│   └── troubleshooting.md   # 真实踩坑录（插 ETH2 断网、ifindex 漂移、/www2 丢失、日志磨损、UTC 缓存等）
+├── scripts/
+│   ├── host/                # V9200 宿主侧脚本（autostart、watchdog、setup-host、panel-port、nat）
+│   ├── container/           # OpenWrt 容器侧脚本（startup、system-stub、arp-static）
+│   ├── time/                # GNSS + OCXO 授时与开机对时
+│   ├── monitoring/          # faultd、faultctl、可选 Dell OS6 交换机采集/配置守护
+│   └── security/            # 无 netfilter 威胁情报引擎、黑洞路由封禁与设备隔离
+└── pkg/
+    ├── hwm-power/           # 板级功耗/传感器采集包 + LuCI 插件
+    ├── gnss-status/         # GNSS 卫星状态 LuCI 插件
+    └── webui/               # 独立统一网关 Web 管理台（纯 CSS/JS/CGI）
+```
 
-容器沿用宿主的内核，而这版原厂内核没编进 `CONFIG_NETFILTER`。OpenWrt 即使装了防火墙或 NAT 工具，也不能补上内核里没有的功能。
+## 刻意不包含的内容
 
-最后用的是 `natd`。LAN 的包从 `br-lan` 进来，内核把它转到 `tun0`，`natd` 改好源地址和端口后从 WAN 口发出去。回包由 `natd` 在 WAN 口抓取，查连接表，再经 `tun0` 交回内核送给 LAN 客户端。
+为了保证仓库合法、安全、可复用，本仓库**绝不包含**：
+- 任何中兴原厂闭源二进制、固件、内核模块或原厂脚本（`HWM.EXE`、`bsp_shell`、`DenvertonPwrMon` 等）；
+- 第三方大型二进制包（`openwrt-24.10.8-x86-64-rootfs.tar.gz`、`iproute2`、`uloop.so`、或预编译 `natd`；官方 OpenWrt 获取方式见 [docs/deployment.md](docs/deployment.md)，仓库内置 `scripts/host/nat.py` 可直接作为 Python 回退实现）；
+- 个人环境的运营商/校园网认证脚本、明文口令/哈希、真实私网拓扑、设备 MAC 表与 TLS 密钥。
 
-一开始 WAN 配的是 `/24`。刚接上能用，过一会儿长连接就断，DNS 也时好时坏。`/24` 多出了一条 WAN 直连路由，有些回包会同时被 `natd` 和内核处理，内核找不到对应的连接就会回 TCP RST。改成 `/32`，让反向路由查到 `tun0`，再在 WAN 口设 `rp_filter=1`，内核就会丢掉自己收到的那一份；`natd` 仍能通过 `AF_PACKET` 抓到包。
+## 快速开始
 
-还有两个容易误判的地方：手动加上 WAN 地址，不等于 `natd` 也用了静态地址；换设备时，能发包但没回包，也可能是上游还缓存着旧的 MAC。参数和切换时的 ARP 处理写在 [natd 笔记](docs/natd-internals.md)里。
+1. 先读 [docs/hardware.md](docs/hardware.md)，在你的实机上用 `dmesg` 核对网口编号，不同硬件批次接口号可能不同。
+2. 务必做好原厂分区备份，并始终保留 LMT 管理口（`192.254.1.16`）作为最后退路。
+3. 按 [docs/deployment.md](docs/deployment.md) 将 `scripts/*/*` 铺入 `/data/bin/`、`pkg/*` 铺入 `/data/pkg/`，并按 `configs/*.example` 生成你的 `/data/etc/*` 配置。
+4. 冷重启后在宿主执行 `sh /data/bin/verify_boot.sh` 验证所有子系统是否完整恢复。
 
-## 硬件和测试环境
+## 协议
 
-我用的是 V9200 机框槽位 1 的 VSWD1 交换板，Intel Atom P5962B，16 GB 内存和 32 GB SSD。ETH1、ETH2 的光口测过 10G；ETH5 是这套配置的千兆 WAN。面板上另外两个 QSFP 口还没有逐一确认，不在这里把它们算作可用端口。
-
-测试时的原厂内核是 `4.19.82-rt30-CGELV7.01.80B2-intel-axxia-standard`，驱动是 `ice_sw 0.15.0_rc5_33`。换了板卡或固件，先看 `dmesg` 里的接口重命名记录，不要照抄这里的 `eth` 编号。[硬件笔记](docs/hardware.md)里还记了电源、指示灯、串口和看门狗。
-
-## 仓库里有什么
-
-- [真机记录](docs/field-notes.md)：VLAN 100 配置、历史验收和只读检查命令。
-- [架构说明](docs/architecture.md)：容器和宿主怎么分工，包从哪里进出。
-- [natd 笔记](docs/natd-internals.md)：`/32`、静态参数和 ARP 的细节。
-- [VLAN 16 部署](docs/deployment.md)和[排障](docs/troubleshooting.md)：只供复现早期 `eth16.16` 实验。
-
-实验脚本需要已有 OpenWrt 容器、LAN 网桥和兼容的 NAT 程序。仓库不含 `natd`、`nat.py`、厂商固件，也不含现网的自启和交换机配置。要在另一台机器上试，先备份原厂分区，再按实际接线和网络改示例配置。
-
-文档和脚本采用 [MIT 许可证](LICENSE)。
+本仓库全部自研脚本、Web 管理台与文档均采用 [MIT License](LICENSE) 开源。

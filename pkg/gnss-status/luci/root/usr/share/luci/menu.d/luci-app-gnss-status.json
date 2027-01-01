@@ -1,0 +1,13 @@
+{
+	"admin/status/gnss-status": {
+		"title": "V9200 GNSS 授时",
+		"order": 61,
+		"action": {
+			"type": "view",
+			"path": "gnss-status/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-gnss-status" ]
+		}
+	}
+}

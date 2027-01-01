@@ -1,0 +1,121 @@
+#!/bin/sh
+# GET /api/ti?what=status          -> 引擎状态 + IOC 库规模 + 阻断开关
+# GET /api/ti?what=hits&n=200      -> 最新命中日志（新→旧，跨日自动聚合跳过空文件）
+# GET /api/ti?what=hosts           -> 命中用户（按命中次数降序）
+# GET /api/ti?what=quarantine      -> 可疑设备隔离状态（白名单默认拒绝）
+#
+# 数据由宿主 $DATA/bin/tid.py 生成（容器 netns 内 AF_PACKET 旁听 br-lan），
+# 本端点只读，不做任何写操作。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+TID=$DATA/ti
+QS="${QUERY_STRING:-}"
+what=status
+n=200
+
+OLDIFS=$IFS; IFS='&'
+for kv in $QS; do
+    k=${kv%%=*}; v=${kv#*=}
+    case "$k" in
+        what) what=$(url_decode "$v") ;;
+        n)    n=$(url_decode "$v") ;;
+    esac
+done
+IFS=$OLDIFS
+
+case "$n" in ''|*[!0-9]*) n=200 ;; esac
+[ "$n" -gt 2000 ] && n=2000
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+
+kv() { sed -n "s/^$1=//p" "$TID/status.txt" 2>/dev/null | head -1; }
+kvn() { v=$(kv "$1"); case "$v" in ''|*[!0-9]*) v=0 ;; esac; printf '%s' "$v"; }
+
+case "$what" in
+status)
+    # tid.py 跑在宿主 PID 命名空间，容器内看不到 /proc/<pid>；
+    # 用 status.txt 的写盘时间判断存活（每 10s 刷新，60s 内算活）
+    NOW=$(kvn now)
+    T=$(date +%s)
+    AGE=$((T - NOW))
+    [ "$AGE" -lt 0 ] && AGE=0
+    ALIVE=false
+    [ "$NOW" -gt 0 ] && [ "$AGE" -le 60 ] && ALIVE=true
+    BLK=false
+    grep -q 'ti/block-domains.conf' "$DATA/etc/dnsmasq-lan.conf" 2>/dev/null && BLK=true
+    printf '{"running":%s,"pid":%s,"age":%d,"flows":%s,"hits_total":%s,' \
+        "$ALIVE" "$(kvn pid)" "$AGE" "$(kvn flows)" "$(kvn hits_total)"
+    printf '"ioc":{"ips":%s,"domains":%s,"nets":%s},"ioc_built":"%s","built":"%s","block":%s,' \
+        "$(kvn ioc_ips)" "$(kvn ioc_domains)" "$(kvn ioc_nets)" "$(kv ioc_built)" "$(kv built)" "$BLK"
+    printf '"files":{"hits":"%s"}}\n' "$(ls -1 "$TID"/hits-*.jsonl 2>/dev/null | sort -r | head -1 | sed 's#.*/##')"
+    ;;
+hits)
+    FILES=$(ls -1 "$TID"/hits-*.jsonl 2>/dev/null | sort -r)
+    if [ -z "$FILES" ]; then
+        printf '{"hits":[],"total":0,"file":""}\n'
+        exit 0
+    fi
+    TMPH="/tmp/ti-hits-$$.tmp"
+    : > "$TMPH"
+    TOTAL=0
+    LATEST=""
+    COLLECTED=0
+    for F in $FILES; do
+        [ -s "$F" ] || continue
+        [ -z "$LATEST" ] && LATEST=$(basename "$F")
+        CNT=$(wc -l < "$F" 2>/dev/null | tr -d ' ')
+        case "$CNT" in ''|*[!0-9]*) CNT=0 ;; esac
+        TOTAL=$((TOTAL + CNT))
+        if [ "$COLLECTED" -lt "$n" ]; then
+            NEED=$((n - COLLECTED))
+            tail -n "$NEED" "$F" | awk '{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}' >> "$TMPH"
+            if [ "$CNT" -lt "$NEED" ]; then
+                COLLECTED=$((COLLECTED + CNT))
+            else
+                COLLECTED=$((COLLECTED + NEED))
+            fi
+        fi
+    done
+    printf '{"hits":['
+    awk '{if(NR>1)printf ","; printf "%s",$0}' "$TMPH"
+    rm -f "$TMPH"
+    printf '],"total":%d,"file":"%s"}\n' "$TOTAL" "$LATEST"
+    ;;
+hosts)
+    F=$TID/hosts.tsv
+    if [ ! -s "$F" ]; then
+        printf '{"hosts":[]}\n'
+        exit 0
+    fi
+    printf '{"hosts":['
+    awk -F'\t' 'NF>=6{
+        if (c++) printf ","
+        gsub(/"/,"",$2); gsub(/"/,"",$5)
+        printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"n\":%d,\"level\":\"%s\",\"last_ioc\":\"%s\",\"last\":%d}", $1,$2,$3,$4,$5,$6
+    }' "$F"
+    printf ']}\n'
+    ;;
+quarantine)
+    # 隔离 = 可疑设备默认拒绝。这条才是"绝不漏到上游网络"的兜底。
+    # 数据来源: quarantine.state（已隔离 IP）+ ti-quarantine-allow.conf（放行清单）
+    ST=$TID/quarantine.state
+    AL=$DATA/etc/ti-quarantine-allow.conf
+    NQ=0
+    [ -s "$ST" ] && NQ=$(grep -c . "$ST" 2>/dev/null)
+    case "$NQ" in ''|*[!0-9]*) NQ=0 ;; esac
+    printf '{"enabled":%s,"count":%d,"allow":[' \
+        "$([ "$NQ" -gt 0 ] && echo true || echo false)" "$NQ"
+    if [ -s "$AL" ]; then
+        awk '!/^#/ && NF {if(c++)printf ","; printf "{\"cidr\":\"%s\"}", $1}' "$AL"
+    fi
+    printf '],"hosts":['
+    if [ -s "$ST" ]; then
+        awk 'NF {if(c++)printf ","; printf "{\"ip\":\"%s\"}", $1}' "$ST"
+    fi
+    printf ']}\n'
+    ;;
+*)
+    printf '{"error":"unknown what"}\n'
+    ;;
+esac

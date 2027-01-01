@@ -1,0 +1,6 @@
+# Static ARP bindings replayed on boot by scripts/container/arp-static.sh
+# Deploy to: /data/etc/arp-static.conf
+# Format: <IP> <MAC> [optional comment]
+#
+# 192.168.10.2  aa:bb:cc:dd:ee:02  core-switch
+# 192.168.10.10 aa:bb:cc:dd:ee:10  nas-server

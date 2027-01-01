@@ -1,0 +1,10 @@
+#!/bin/sh
+# POST /api/logout —— 销毁会话并清 cookie
+. "$(dirname "$0")/_lib.sh"
+
+T=$(cookie_token)
+valid_token "$T" && rm -f "$SESSDIR/$T" 2>/dev/null
+
+printf 'Content-Type: application/json\r\n'
+printf 'Set-Cookie: v9200_auth=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict\r\n'
+printf '\r\n{"ok":true}\n'

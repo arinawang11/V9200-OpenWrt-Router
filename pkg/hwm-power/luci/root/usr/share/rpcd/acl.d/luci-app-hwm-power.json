@@ -1,0 +1,11 @@
+{
+	"luci-app-hwm-power": {
+		"description": "Grant read access to hwm-power status file",
+		"read": {
+			"file": {
+				"/var/run/hwm-power.json": [ "read" ],
+				"/tmp/run/hwm-power.json": [ "read" ]
+			}
+		}
+	}
+}

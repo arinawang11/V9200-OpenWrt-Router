@@ -1,0 +1,15 @@
+#!/bin/sh
+# busybox udhcpc 最小脚本: 只配 WAN 地址与默认路由 (容器内 busybox ip)
+case "$1" in
+deconfig)
+    ip addr flush dev "$interface"
+    ;;
+bound|renew)
+    ip addr add "$ip/$mask" dev "$interface" 2>/dev/null
+    for r in $router; do
+        ip route replace default via "$r" dev "$interface"
+        break
+    done
+    echo "$1 $ip/$mask gw=${router:-none}" > /tmp/udhcpc-wan.state
+    ;;
+esac

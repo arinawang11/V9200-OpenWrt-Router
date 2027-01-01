@@ -1,0 +1,15 @@
+#!/bin/sh
+# GET /api/switch —— Core Switch (Dell OS6) 状态（只读）
+# 数据由宿主 $DATA/bin/switch_poll.sh 每 60s 经 telnet 采集，
+# 写入 $DATA/run/switch.json（容器内 /data/run/switch.json）。
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+F=$DATA/run/switch.json
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+if [ -s "$F" ]; then
+    cat "$F"
+    printf '\n'
+else
+    printf '{"online":false,"error":"尚未采集到交换机状态"}\n'
+fi
