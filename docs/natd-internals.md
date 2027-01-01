@@ -1,12 +1,14 @@
 # 用户态 NAT 原理与生产演进（`nat-up.sh` / `natd` / `nat.py`）
 
+[English](en/natd-internals.md) | **简体中文**
+
 V9200 原厂内核未启用 `CONFIG_NETFILTER`（无 `iptables`/`nftables`/`nf_conntrack`），因此所有 NAT 改写必须在用户态完成。本文总结现网 **`wan100`（macvlan，原厂 VLAN 100）** 生产方案的关键不变量。
 
 ## 1. 数据面路径
 
 ```text
 出向: LAN -> br-lan -> 内核路由 (default dev tun0)
-        -> natd/nat.py 经 AF_PACKET 读 tun0 -> 改写源 IP/端口 & 校验和
+        -> natd/nat.py 经 AF_PACKET 读 tun0 -> 改写源 IP/端口 & 校验和 (独占隔离核 CPU 21)
         -> 经 AF_PACKET 从 wan100@eth16 发出 -> 上游网关
 
 入向: 上游网关 -> wan100@eth16
@@ -55,9 +57,9 @@ udp:51820:192.168.10.20:51820
 ```
 `nat-up.sh` 会做严格白名单校验（仅允许 `tcp`/`udp`、端口 `1–65535` 及 RFC 1918 私网目标），自动翻译为 `--forward` 参数并在规则变化时重启 `natd` 生效。
 
-## 6. 实现选择与吞吐参考
+## 6. 实现选择、隔离核绑定与吞吐参考
 
 | 实现 | 文件 | 实测吞吐参考 | 说明 |
 |---|---|---|---|
-| **C 静态版 `natd`** | 自编译放入 `/data/bin/natd` | ~8.3M pkt/s（1G 线速余量 ~100x） | 推荐用于长期生产（需注意显式传 `TZ=CST-8` 防静态 `localtime_r` 锁死 UTC） |
+| **C 静态版 `natd`** | 自编译放入 `/data/bin/natd` | ~8.3M pkt/s（1G 线速余量 ~100x） | 推荐用于长期生产（需显式传 `TZ=CST-8` 防静态 `localtime_r` 锁死 UTC）；由 `cpu-offload.py` 单核绑定至隔离核 **`CPU 21`**，彻底消除原厂基站线程抢占 |
 | **Python 回退版 `nat.py`** | `scripts/host/nat.py`（本仓库已内置） | ~39k pkt/s（~455 Mbps） | 开箱即用，或当 `natd` 启动异常时由 `nat-up.sh` 自动回退 |

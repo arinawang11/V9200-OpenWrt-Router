@@ -1,31 +1,33 @@
-# hwm-power — V9200 板级功率采集 (OpenWrt)
+# hwm-power — V9200 Board Power Collector (OpenWrt)
 
-从 ZTE V9200 宿主机 8068 端口 BspHttpd 读取电源板电压/功率，常驻采样并写入状态文件。
+**English** | [简体中文](README.zh-CN.md)
 
-## 数据源
+Reads AC input voltage and chassis wattage from the ZTE V9200 host BspHttpd API (`:8068`), sampling continuously and writing JSON state for LuCI and the Web UI.
 
-```
+## Data Source
+
+```text
 GET http://<host>:8068/board/get_vpd_vol_n_pow?slot=5
-→ 12 字节 = 3 × float32 小端: [输入电压 V, 输入功率 W, 保留]
+-> 12 bytes = 3 x little-endian float32: [input voltage V, input power W, reserved]
 ```
 
-- `slot=5` 是电源板唯一有效通道，实测输入 ~226V（交流市电）/ ~98W
-- 无需认证，仅本机/板内可达
+- `slot=5` is the AC power module (VPM) channel; typical live reading is ~226 V AC / ~98 W.
+- Unauthenticated, reachable only on-board / over the host-container `veth`.
 
-## 容器网络要求
+## Container Networking
 
-本项目的运行环境是 `--network none` 的隔离容器，宿主与容器之间用 veth 点对点通道：
+In this project, OpenWrt runs inside a `--network none` isolated container linked to the host via a point-to-point `veth`:
 
-| 部署形态 | UCI `host` | 说明 |
+| Deployment Mode | UCI `host` | Notes |
 |---|---|---|
-| 隔离容器 + veth（当前） | `192.168.99.1` | 容器唯一网络出口，BspHttpd 在宿主 0.0.0.0:8068 |
-| `--network host` | `127.0.0.1` | 共享宿主网络命名空间 |
+| Isolated container + veth (default) | `192.168.99.1` | Host BspHttpd listens on `0.0.0.0:8068` |
+| `--network host` | `127.0.0.1` | Shared host network namespace |
 
-容器内工具链：busybox 提供 `wget` / `hexdump` / `awk`，**没有 `od`**——脚本优先用 `hexdump`，`od` 仅作后备。
+Container toolchain: BusyBox ships `wget`, `hexdump`, and `awk` (no `od`), so the collector prefers `hexdump` and uses `od` only as fallback.
 
-## 安装（免编译）
+## Installation (No Compilation Required)
 
-容器内执行：
+Run inside the container:
 
 ```sh
 cp files/hwm-power /usr/sbin/hwm-power
@@ -35,25 +37,24 @@ uci set hwm-power.main.host=192.168.99.1
 uci commit hwm-power
 ```
 
-完整部署（含 LuCI 与主题补丁）由 `/data/bin/startup.sh` 一键完成，见 `container-config/`。
+Full automated installation (including LuCI views and theme patch) is handled by `scripts/container/startup.sh`.
 
-> 注意：隔离容器不运行 procd，`hwm-power.init` 仅在标准 OpenWrt 系统上有效；
-> 容器内用 `startup.sh` 后台拉起 `hwm-power daemon`。
+> Note: the isolated container does not run `procd`, so `hwm-power.init` applies only to standard OpenWrt installs; in Docker, `startup.sh` launches `hwm-power daemon` directly.
 
-## 使用
+## Usage
 
 ```sh
-hwm-power selftest   # 自检：配置/工具链/取数/解析
-hwm-power read       # 单次读数 → "226.00 98.50"
-hwm-power json       # 单次读数 → {"voltage":226.00,"power":98.50,"ts":...}
-hwm-power status     # daemon 最近一次采样 → /var/run/hwm-power.json
+hwm-power selftest   # Self-test: config / toolchain / HTTP fetch / decode
+hwm-power read       # One-shot reading -> "226.00 98.50"
+hwm-power json       # One-shot JSON    -> {"voltage":226.00,"power":98.50,"ts":...}
+hwm-power status     # Latest daemon sample -> /var/run/hwm-power.json
 ```
 
-## 配置
+## Configuration
 
-`/etc/config/hwm-power`（UCI section 名为 `main`，按名字访问）：
+`/etc/config/hwm-power` (UCI section name `main`):
 
-```
+```text
 config hwm-power 'main'
 	option enabled '1'
 	option host '192.168.99.1'
@@ -62,9 +63,9 @@ config hwm-power 'main'
 	option interval '5'
 ```
 
-环境变量可覆盖：`HWM_POWER_HOST` / `HWM_POWER_PORT` / `HWM_POWER_SLOT` / `HWM_POWER_INTERVAL`。
+Environment overrides: `HWM_POWER_HOST`, `HWM_POWER_PORT`, `HWM_POWER_SLOT`, `HWM_POWER_INTERVAL`.
 
-## LuCI 状态页
+## LuCI Status Page
 
 ```sh
 cp luci/htdocs/luci-static/resources/view/hwm-power/status.js \
@@ -75,23 +76,22 @@ cp luci/root/usr/share/rpcd/acl.d/luci-app-hwm-power.json \
    /usr/share/rpcd/acl.d/
 ```
 
-重启 rpcd 后，LuCI「状态 → V9200 功率」显示最近采样值。
+After restarting `rpcd`, the view appears under LuCI **Status → V9200 Power**.
 
-**ACL 路径必须写 realpath**：OpenWrt 的 `/var` 是指向 `/tmp` 的符号链接，rpcd 按 realpath 匹配，
-所以 ACL 中 `/var/run/hwm-power.json` 与 `/tmp/run/hwm-power.json` 两条都要写。
+**ACL realpath requirement**: on OpenWrt `/var` is a symlink to `/tmp`, and `rpcd` matches ACLs by realpath — both `/var/run/hwm-power.json` and `/tmp/run/hwm-power.json` must remain listed.
 
-## 编译 ipk（可选，标准 OpenWrt 系统）
+## Building an `.ipk` (Optional, Standard OpenWrt SDK)
 
 ```sh
 make package/hwm-power/compile V=s
 ```
 
-## 故障排查
+## Troubleshooting
 
-| 现象 | 排查 |
+| Symptom | Check |
 |---|---|
-| `selftest` 取数失败 | 容器 veth 是否通（`ping 192.168.99.1`）；`wget -qO- http://192.168.99.1:8068/board/get_vpd_vol_n_pow?slot=5 \| hexdump -v -e '1/1 "%u\n"'` |
-| 返回非 12 字节 | slot 不是 5；或 HWM 未运行 |
-| 解析值异常 | 确认返回小端 float32（首 4 字节应为 `00 00 62 43` 一类） |
-| LuCI 页面 500 | ubusd 是否用默认 socket（不带 `-s`）；主题 header 是否已打 `boardinfo ?? {}` 补丁 |
-| LuCI 页面无数据 | ACL 是否包含 realpath `/tmp/run/hwm-power.json`；rpcd 重启过没有 |
+| `selftest` fetch fails | Verify `ping 192.168.99.1` over veth; test `wget -qO- http://192.168.99.1:8068/board/get_vpd_vol_n_pow?slot=5 \| hexdump -v -e '1/1 "%u\n"'` |
+| Payload is not 12 bytes | Check `slot=5` and confirm `HWM.EXE` is running on host |
+| Garbled values | Confirm little-endian float32 bytes (first 4 bytes around `00 00 62 43`) |
+| LuCI HTTP 500 | Confirm `ubusd` uses default socket path (no `-s`) and theme header has the `boardinfo ?? {}` patch |
+| LuCI shows empty data | Confirm ACL includes `/tmp/run/hwm-power.json` and `rpcd` was restarted |

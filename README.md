@@ -23,14 +23,16 @@ Turn a **ZTE ZXRAN V9200** (5G BBU chassis with a **VSWD1** Intel Atom P5962B Sn
 
 ```text
 ├── configs/                 # Example configs (v9200.env, dnsmasq, static ARP, DNAT, switch.cred)
-├── docs/
-│   ├── architecture.md      # Host/container topology, VLAN 100 + isolated=on L2 design, persistence
-│   ├── hardware.md          # VSWD1 Snow Ridge hardware, ETH1–ETH5 + LMT mapping, 25G/100G notes
-│   ├── natd-internals.md    # Userspace NAT mechanics (/32, rp_filter, ifindex invariant, DNAT)
-│   ├── subsystems.md        # GNSS+OCXO NTP, HWM sensors, faultd, netfilter-free TI, Web UI, switch
-│   ├── deployment.md        # End-to-end deployment & flash backup guide
-│   ├── field-notes.md       # Live V9200 verification snapshots & test results
-│   └── troubleshooting.md   # Real-world failure modes (ETH2 loop, ifindex drift, tmpfs /www2, UTC)
+├── docs/                    # Bilingual documentation (Chinese in docs/*.md, English in docs/en/*.md)
+│   ├── en/
+│   │   ├── architecture.md  # Host/container topology, VLAN 100 + isolated=on L2, CPU 21–23 offload
+│   │   ├── hardware.md      # VSWD1 Snow Ridge dual-switch PHY/lane map, NIC-mode limits, QAT, VGCd1
+│   │   ├── natd-internals.md # Userspace NAT mechanics (/32, rp_filter, ifindex invariant, DNAT)
+│   │   ├── subsystems.md    # GNSS+OCXO NTP/PTP/SyncE, BSP optical/OCXO telemetry, faultd, TI, Web UI
+│   │   ├── deployment.md    # End-to-end deployment, SPI read-only backup & flash backup guide
+│   │   ├── field-notes.md   # Live V9200 verification snapshots & test results (OK=65 FAIL=0)
+│   │   └── troubleshooting.md # Real-world failure modes (ETH2 loop, CGEL isolcpus, ptp4l, ifindex)
+│   └── *.md                 # Simplified Chinese counterparts (简体中文版)
 ├── scripts/
 │   ├── host/                # Run on V9200 vendor host (autostart, watchdog, setup-host, panel-port, nat)
 │   ├── container/           # Run inside OpenWrt container (startup, system-stub, arp-static)
@@ -46,8 +48,9 @@ Turn a **ZTE ZXRAN V9200** (5G BBU chassis with a **VSWD1** Intel Atom P5962B Sn
 ## What Is Intentionally Excluded
 
 To keep this repository legally clean, safe, and portable across sites, it **never** includes:
-- Any ZTE proprietary binaries, firmware, kernel modules, or vendor scripts (`HWM.EXE`, `bsp_shell`, `DenvertonPwrMon`, etc.).
-- Compiled third-party binaries or large tarballs (`openwrt-24.10.8-x86-64-rootfs.tar.gz`, `iproute2`, `uloop.so`, or prebuilt `natd` — see [docs/deployment.md](docs/deployment.md) for official OpenWrt download links; `scripts/host/nat.py` is included as a working pure-Python fallback).
+- Any ZTE or silicon-vendor proprietary binaries, firmware, kernel modules, SDK sources, or vendor scripts (`HWM.EXE`, `bsp_shell`, `DenvertonPwrMon`, etc.).
+- Any NDA-restricted / confidential vendor documentation, internal document IDs, register maps, or copyrighted PDFs (all documentation here is based strictly on public specifications and live-hardware inspection).
+- Compiled third-party binaries or large tarballs (`openwrt-24.10.8-x86-64-rootfs.tar.gz`, `iproute2`, `uloop.so`, or prebuilt `natd` — see [docs/en/deployment.md](docs/en/deployment.md) for official OpenWrt download links; `scripts/host/nat.py` is included as a working pure-Python fallback).
 - Site-specific ISP/campus captive-portal auth scripts, credentials, private IPs, MAC tables, or TLS keys.
 
 ## Quick Start (LMT One-Stop Deploy → Plug into LAN → Configure Like a Router)
@@ -83,7 +86,7 @@ sh install.sh          # interactive wizard (press Enter for defaults)
 3. **Plug your uplink cable into `ETH5` (WAN)** and configure **WAN (DHCP / Static IPv4 + DNS + MTU)** under **Network**, change the admin password under **System**, and manage **DHCP / Static ARP / GNSS NTP / Security** directly in the browser.
 4. *(Optional)* Verify cold-boot persistence anytime on the host with `sh /var/lib/docker/volumes/openwrt-data/_data/bin/verify_boot.sh`.
 
-> Before deploying on a different VSWD1 revision, skim [docs/hardware.md](docs/hardware.md) and confirm `dmesg` interface names; full manual/custom steps live in [docs/deployment.md](docs/deployment.md).
+> Before deploying on a different VSWD1 revision, skim [docs/en/hardware.md](docs/en/hardware.md) and confirm `dmesg` interface names; full manual/custom steps live in [docs/en/deployment.md](docs/en/deployment.md). For full bilingual documentation, see [docs/en/](docs/en/architecture.md) (English) or [docs/](docs/architecture.md) (简体中文).
 
 ## License
 

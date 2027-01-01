@@ -1,6 +1,13 @@
 # 完整部署手册（v2 生产版 · VLAN 100 + 四口 LAN）
 
-本指南适用于在 **V9200 原厂宿主** 上从零部署或升级整套 OpenWrt 24.10.8 软路由与网关套件。操作前请务必保持 LMT 管理口（`192.254.1.16`）直连可达，并先备份原厂关键分区。
+[English](en/deployment.md) | **简体中文**
+
+本指南适用于在 **V9200 原厂宿主** 上从零部署或升级整套 OpenWrt 24.10.8 软路由与网关套件。操作前请务必保持 LMT 管理口（`192.254.1.16`）直连可达；建议顺手只读冷备一份原厂 32 MiB SPI Flash 镜像到本地留档（绝不写入）：
+
+```sh
+# 可选安全预备：在宿主只读流式导出原始 32 MiB SPI Flash 到你的电脑
+ssh root@192.254.1.16 'dd if=/dev/mtd0ro bs=65536 2>/dev/null' > v9200_vswd1_spi_32mb.bin
+```
 
 ## 0. 一站式自动部署（推荐，接 LMT 一步到位）
 
@@ -17,7 +24,7 @@ ssh root@192.254.1.16 'tar -xzf /tmp/v9200-offline-bundle.tar.gz -C /tmp && sh /
 
 `install.sh` 会自动完成：
 - 创建持久卷 `openwrt-data`、导入 `openwrt:base` 镜像、创建并启动 `--network none` 容器；
-- 铺设全部宿主/容器/授时/监控/安全脚本及自研 Web UI，自动生成 `v9200.env`、`dnsmasq-lan.conf` 和加盐 SHA-256 `webui.pass`；
+- 铺设全部宿主/容器/授时/监控/安全脚本（含 `cpu-offload.py` 隔离核卸载、`bsp-telemetry.py` 光模块与 OCXO 遥测、`ptpgm.py` PTP GM 守护）及自研 Web UI（含 `/api/optical`、`/api/ocxo`、WAN 网页配置），自动生成 `v9200.env`、`dnsmasq-lan.conf` 和加盐 SHA-256 `webui.pass`；
 - 拉起 `setup-host.sh` → `startup.sh` → `panel-port.sh`（ETH1–ETH4 四口即插即用 LAN + `isolated=on`）→ `nat-up.sh`（默认自带 `nat.py` 开箱即通；如你自行编译了 C 版 `natd` 放进 `/data/bin/natd` 会自动切换）；
 - 同步双 Flash 备份（`/mnt/flash/autotest/openwrt-backup{,-b}`）、安装开机自启 `/mnt/flash/autotest/autostart.sh` 并拉起 `watchdog.sh`。
 
@@ -33,6 +40,7 @@ ssh root@192.254.1.16 'tar -xzf /tmp/v9200-offline-bundle.tar.gz -C /tmp && sh /
 4. **用户态 NAT 二进制**：
    - 推荐将自行编译的静态 C 版 `natd` 放到 `/data/bin/natd`（`chmod +x`）；
    - 如暂不编译 C 版，直接把环境变量 `NAT_IMPL=py`（使用本仓库内置的 `scripts/host/nat.py`，可跑 ~455 Mbps）。
+5. **IEEE 1588v2 PTP Grandmaster 二进制（可选）**：如需开启全 LAN 口 PTPv2 GM，请对上游 `linuxptp 4.4` 打上 `patches/linuxptp-4.4-v9200-bridge-tai.patch` 静态编译 `ptp4l` 与 `pmc` 放到 `/data/bin/`，并从 `configs/ptp4l.conf.example` 复制到 `/data/etc/ptp4l.conf`，`watchdog.sh` 会自动拉起 `ptpgm.py`。
 
 ## 2. 铺设脚本、包与配置
 
@@ -57,6 +65,8 @@ cp configs/dnsmasq.conf.example     "$DATA/etc/dnsmasq-lan.conf"
 cp configs/arp-static.conf.example  "$DATA/etc/arp-static.conf"
 cp configs/nat-forward.conf.example "$DATA/etc/nat-forward.conf"
 cp configs/network.uci.example      "$DATA/network"
+# 可选 PTP GM 配置:
+# cp configs/ptp4l.conf.example     "$DATA/etc/ptp4l.conf"
 
 # 可选：启用核心交换机只读巡检/配置联动时再创建（chmod 600）
 # cp configs/switch.cred.example "$DATA/etc/switch.cred" && chmod 600 "$DATA/etc/switch.cred"

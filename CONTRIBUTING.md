@@ -1,43 +1,47 @@
 # Contributing
 
-## 报告问题前
+**English** | [简体中文](CONTRIBUTING.zh-CN.md)
 
-先看 [`docs/troubleshooting.md`](docs/troubleshooting.md) 的判定矩阵。大部分故障都在里面。
+## Before Reporting an Issue
 
-提交 issue 时请附：
+Check the symptom-to-fix matrix in [`docs/en/troubleshooting.md`](docs/en/troubleshooting.md) first — most known field issues are documented there.
 
-1. 设备内核版本：`uname -a`
-2. 驱动版本：`lsmod | grep ice_sw` 或 `dmesg | grep ice_sw`
-3. netdev 列表：`ip link show`（**先脱敏**）
-4. `docs/troubleshooting.md` 里对应层的判定结果
-5. 日志片段（`nat.log` / `dnsmasq.log`）
+When opening an issue, please attach:
 
-## 禁止提交的内容
+1. Host kernel version: `uname -a`
+2. Switch driver version: `lsmod | grep ice_sw` or `dmesg | grep ice_sw`
+3. Interface list: `ip link show` (**sanitized first**)
+4. Relevant check outputs from `docs/en/troubleshooting.md`
+5. Relevant log excerpts (`nat.log` / `dnsmasq.log`)
 
-这些一律不接受，PR 会被直接关闭：
+## Strictly Prohibited Submissions
 
-| 类型 | 原因 |
+PRs containing any of the following will be closed immediately:
+
+| Category | Reason |
 |---|---|
-| 真实 IP / MAC / 主机名 | 隐私与安全 |
-| 私钥、证书、口令 | 安全 |
-| 厂商固件（`.stk` / `.bin` / `.img`） | 无分发授权 |
-| 反编译/反汇编产物 | 法律风险 |
-| 厂商二进制（`natd` 等） | 无分发授权；请提供构建脚本 |
+| Real private/public IPs, MACs, or hostnames | Privacy & security |
+| Private keys, TLS certs, credentials, or hashes | Security |
+| Vendor firmware (`.stk` / `.bin` / `.img`) | No redistribution rights |
+| NDA / confidential vendor documents, internal doc IDs, or proprietary SDK code | Legal & NDA compliance |
+| Decompiled / disassembled proprietary artifacts | Legal risk |
+| Vendor binaries (`natd`, `HWM.EXE`, etc.) | No redistribution rights; submit build scripts/patches instead |
 
-`.gitignore` 已覆盖大部分，但**提交前请自己再扫一遍**：
+`.gitignore` catches common mistakes, but **always scan your staged diff before committing**:
 
 ```sh
 git diff --cached | grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}'
 ```
 
-## 代码风格
+## Coding Style
 
-- Shell：POSIX `sh`，不用 bashism；所有脚本必须**幂等**
-- 配置：所有环境相关值走环境变量，不硬编码
-- 注释：解释**为什么**，不是**做什么**
+- **Shell**: POSIX `sh` without bashisms; every script must be **idempotent**.
+- **Configuration**: environment-specific values live in env/config files, never hardcoded.
+- **Comments**: explain **why**, not just **what**.
+- **Docs**: keep English (`docs/en/*.md`) and Simplified Chinese (`docs/*.md`) documentation in sync.
 
-## 提交流程
+## Pull Request Workflow
 
-1. Fork → 分支
-2. 改完自测：`sh -n` 语法检查 + 在真机验证
-3. PR 描述写清：改了哪层、为什么、怎么验证的
+1. Fork → feature branch
+2. Self-verify: `sh -n` on shell scripts, `python3 -m py_compile` on Python scripts, `node --check` on Web UI JS, plus live-hardware validation
+3. Clearly state in the PR description which layer changed, why, and how it was verified

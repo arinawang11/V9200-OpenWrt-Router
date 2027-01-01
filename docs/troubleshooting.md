@@ -1,5 +1,7 @@
 # 故障排查与真实踩坑录
 
+[English](en/troubleshooting.md) | **简体中文**
+
 以下全部来自 V9200 长期服役中实际遇到并定位根因的故障案例，按“现象 → 根因 → 排查/修法”整理。
 
 ## 1. 往 ETH2（或 ETH3/ETH4）一插线，全网瞬间断网
@@ -54,4 +56,23 @@
 
 ## 9. 容器内执行 `ip link add` 或写 `/proc/sys` 报错
 
-- 属预期现象：容器内是 BusyBox `ip` 且 `/proc/sys` 为只读挂载。所有接口创建（`macvlan`）与 `sysctl` 必须从 **V9200 宿主** 通过 `nsenter --net=/proc/<CPID>/ns/net` 执行。
+- 属预期现象：容器内是 BusyBox `ip` 且 `/proc/sys`、`/sys` 为只读挂载。所有接口创建（`macvlan`）与 `sysctl` 必须从 **V9200 宿主** 通过 `nsenter --net=/proc/<CPID>/ns/net` 执行。
+
+## 10. 给隔离核（`CPU 16–23`）绑多核亲和掩码后进程仍跑在 0–15 核
+
+- **根因**：原厂 CGEL 内核对 `isolcpus=16-23` 有特殊调度行为——当给进程设置跨多颗隔离核的掩码（如 `20-21`）时，`/proc/<pid>/status` 中 `Cpus_allowed_list` 的 `(actual)` 集合会被过滤为空，绑定不生效。
+- **修复**：使用**单核绑定**（如 `cpu-offload.py` 中 `natd→21`、授时→`22`、控制面→`23`），绑定后核对 `Cpus_allowed_list` 应显示 `21(actual)`、`PSR=21`。
+
+## 11. 修改 `ice_sw` 网卡 IRQ 亲和后很快又弹回 `CPU 1–5`
+
+- **根因**：宿主原厂平台守护会周期性维持 `ice_sw` 各面板口硬中断在 `CPU 1–5`（`eth19=1, eth16=2, eth18=3, eth7=4, eth100=5`）。脚本如果反复强写 `/proc/irq/*/smp_affinity_list` 只会与原厂进程拉锯造成抖动。
+- **修复**：不再写 IRQ 亲和（`cpu-offload.py` 仅做只读快照），把精力集中在将用户态路由/授时/控制面进程迁到 `CPU 21–23` 零干扰隔离核。
+
+## 12. 在 `ice_sw` 上运行标准 `ptp4l` 硬件时间戳报错或无法绑定 `br-lan`
+
+- **根因**：实测 `ice_sw 0.15.0_rc5_33` 交换模式驱动对用户态暴露的 `TX_HARDWARE` 时间戳会卡死返回同一旧值；同时标准 `linuxptp` 遇到 Linux bridge（`br-lan`）会因 `ethtool -T` 探测失败退出且软件模式默认发送 UTC 而不是 TAI。
+- **修复**：使用 `patches/linuxptp-4.4-v9200-bridge-tai.patch` 编译 `ptp4l`/`pmc`，配合 `scripts/time/ptpgm.py` 以 `free_running=1` + `serverOnly=1` + `clock_servo=nullf` 只读模式运行在 `br-lan` 上（绝不改写 `/dev/ptp0`）。
+
+## 13. 尝试更换主线 Linux 内核或切标准 NIC 模式后网口全失联
+
+- **根因**：主线内核 `ice` 不支持 `8086:1896` 交换模式；且 VSWD1 前面板 `ETH1/ETH2/ETH5/LMT` 挂在 `dev=0` 的 `PHY2`、背板挂在 `PHY1`，标准 NIC 模式仅能附着单组 `PHY0`，硬件上无法引出其余网口，同时 SyncE 锁相芯片（Si5381）亦由原厂 `HWM.EXE` 独占。详见 [hardware.md](hardware.md) 与 [subsystems.md](subsystems.md)。

@@ -23,14 +23,15 @@
 
 ```text
 ├── configs/                 # 配置模板（v9200.env、dnsmasq、静态 ARP、DNAT、switch.cred）
-├── docs/
-│   ├── architecture.md      # 宿主/容器架构、VLAN 100 + isolated=on 防回灌原理、持久化设计
-│   ├── hardware.md          # VSWD1 Snow Ridge 硬件解析、ETH1–ETH5 + LMT 映射、25G/100G 与槽位说明
+├── docs/                    # 全套中英双语文档（中文 docs/*.md，英文 docs/en/*.md）
+│   ├── architecture.md      # 宿主/容器架构、VLAN 100 + isolated=on 防回灌、隔离核卸载与持久化
+│   ├── hardware.md          # VSWD1 Snow Ridge 双芯片 PHY/Lane 拓扑、NIC 模式边界、QAT 与 VGCd1
 │   ├── natd-internals.md    # 用户态 NAT 原理（/32、rp_filter、ifindex 校验、DNAT）
-│   ├── subsystems.md        # GNSS+OCXO 授时、HWM 传感、faultd、无 netfilter 威胁情报、Web UI、交换机联动
-│   ├── deployment.md        # 完整冷启动部署与备份手册
-│   ├── field-notes.md       # 现网真机实测与验收记录
-│   └── troubleshooting.md   # 真实踩坑录（插 ETH2 断网、ifindex 漂移、/www2 丢失、日志磨损、UTC 缓存等）
+│   ├── subsystems.md        # GNSS+OCXO NTP/PTP/SyncE、BSP 光模块/OCXO 遥测、faultd、TI、Web UI
+│   ├── deployment.md        # 完整冷启动部署、SPI 只读冷备与双 Flash 备份手册
+│   ├── field-notes.md       # 现网真机实测与验收记录（verify_boot OK=65 FAIL=0）
+│   ├── troubleshooting.md   # 真实踩坑录（插 ETH2 断网、CGEL 隔离核、ptp4l、ifindex、UTC 等）
+│   └── en/                  # 对应全套英文文档 (English counterparts)
 ├── scripts/
 │   ├── host/                # V9200 宿主侧脚本（autostart、watchdog、setup-host、panel-port、nat）
 │   ├── container/           # OpenWrt 容器侧脚本（startup、system-stub、arp-static）
@@ -46,7 +47,8 @@
 ## 刻意不包含的内容
 
 为了保证仓库合法、安全、可复用，本仓库**绝不包含**：
-- 任何中兴原厂闭源二进制、固件、内核模块或原厂脚本（`HWM.EXE`、`bsp_shell`、`DenvertonPwrMon` 等）；
+- 任何中兴或芯片原厂闭源二进制、固件、内核模块、SDK 源码或原厂脚本（`HWM.EXE`、`bsp_shell`、`DenvertonPwrMon` 等）；
+- 任何受 NDA / 保密协议约束的厂商内部文档、机密文档编号、寄存器手册或受版权保护的 PDF 内容（本仓库全部文档均严格基于公开资料与真机实测观察编写）；
 - 第三方大型二进制包（`openwrt-24.10.8-x86-64-rootfs.tar.gz`、`iproute2`、`uloop.so`、或预编译 `natd`；官方 OpenWrt 获取方式见 [docs/deployment.md](docs/deployment.md)，仓库内置 `scripts/host/nat.py` 可直接作为 Python 回退实现）；
 - 个人环境的运营商/校园网认证脚本、明文口令/哈希、真实私网拓扑、设备 MAC 表与 TLS 密钥。
 
