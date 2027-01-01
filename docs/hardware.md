@@ -65,7 +65,7 @@
 1. **绝不要裸 `devmem` 读写 Marvell BAR（`0000:01:00.0`, `11ab:c81f`）**：该芯片由 `HWM.EXE` 用户态独占，直接访问 BAR 会触发总线挂死导致整机硬复位；所有交换配置一律通过 `ushell_client.py` 经 `HWM.EXE` 接口操作。
 2. **EPLD 看门狗（`0xFE0BF000`）**：需保证原厂保活进程持续运行，否则定时触发整机硬复位（`faultd.py` 实时监控 `lpm_keepalive` 状态）。
 3. **LMT 管理口硬件白名单**：交换芯片对 LMT 口入向做目的 IP `192.254.1.16/32` 精确放行，外部发往 `mv-ow`（`192.254.1.17`）的单播会被丢弃；日常 SSH/Web 管理请走 LAN 网关地址，LMT 保留原厂 `192.254.1.16` 作应急退路。
-4. **CMOS RTC 电池普遍耗尽**：冷启动时系统时间常退回 2021 年，需依靠 `bootclock.sh`（HTTP Date 粗对时）与 `ptp2sys.py` + `gnss-sync.py`（GNSS+OCXO 精驯服）恢复正确时间。
+4. **板载无 RTC 电池**：VSWD1 原厂未配备 CMOS/RTC 电池，冷启动时系统时间会退回 2021 年，需依靠 `bootclock.sh`（HTTP Date 粗对时）与 `ptp2sys.py` + `gnss-sync.py`（GNSS+OCXO 精驯服）恢复正确时间。
 5. **机框其余业务槽位参考**：除槽位 1 的 VSWD1 外，V9200 机框业务槽原厂可插 VBP 基带板或 VGC 通用计算刀片，例如：
    - 早期单槽 **VGC**：4 节点 Intel Atom C3808（单节点 8 GB 内存 + 32 GB 存储 + 板载交换芯片）；
    - 双槽 **VGCd1**（NodeEngine 计算刀片）：单路 **LGA 4189**（三代至强可扩展 Ice Lake-SP）、8 通道蓝色 DDR4 内存槽、板载 AST2500 BMC（前面板 `DBG` 口独立管理，界面与标准服务器一致）、双 25G SFP28（`ETH1`/`ETH2`）、双 M.2 2242 槽、板载水平 PCIe x16 内部扩展槽与 ZTE `ZXDB650` 48V→12V 650W 电源砖。增插大功率计算刀片前务必核实机框 VPM 交流电源模块总功率余量，并检查原厂导风上盖与散热器四颗 T30 锁紧件是否完整。

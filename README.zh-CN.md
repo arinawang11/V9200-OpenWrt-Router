@@ -15,7 +15,7 @@
 平时连带一起跑的其他几块东西：
 
 - 隔离核分流（`scripts/host/cpu-offload.py`）：原厂 CGEL 内核启动带 `isolcpus=16-23`，3900 多个基站线程全挤在 0–15 核，18–23 核基本闲着。脚本用单核绑定把 `natd` 钉在 CPU 21，授时进程钉在 CPU 22，控制面和 WebUI 钉在 CPU 23（CGEL 上给隔离核传多核掩码会被内核过滤为空，只能单核绑）。
-- 离线 Stratum-1 NTP 与 PTP（`scripts/time/`、`patches/linuxptp-4.4-v9200-bridge-tai.patch`、`pkg/gnss-status/`）：这批板子 CMOS 电池基本都饿死了，开机先靠 `bootclock.sh` 抓 HTTP `Date` 头粗对时，等板载 u-blox M8 GNSS + OCXO 锁相后再由 `ptp2sys.py` 照着 `/dev/ptp0` 驯服系统时钟（偏差一般在 0.2–0.7 µs）。容器里 BusyBox `ntpd` 听 UDP 123，宿主 `ptpgm.py` 配打过补丁的 `ptp4l` 在 `br-lan` 上以只读模式对外发真 TAI IEEE 1588v2 PTPv2，不碰 `/dev/ptp0` 频偏。
+- 离线 Stratum-1 NTP 与 PTP（`scripts/time/`、`patches/linuxptp-4.4-v9200-bridge-tai.patch`、`pkg/gnss-status/`）：这块板子压根没装 RTC 电池（冷启动时间会归零回 2021 年），开机先靠 `bootclock.sh` 抓 HTTP `Date` 头粗对时，等板载 u-blox M8 GNSS + OCXO 锁相后再由 `ptp2sys.py` 照着 `/dev/ptp0` 驯服系统时钟（偏差一般在 0.2–0.7 µs）。容器里 BusyBox `ntpd` 听 UDP 123，宿主 `ptpgm.py` 配打过补丁的 `ptp4l` 在 `br-lan` 上以只读模式对外发真 TAI IEEE 1588v2 PTPv2，不碰 `/dev/ptp0` 频偏。
 - 传感器、光模块和故障守护（`pkg/hwm-power/`、`scripts/monitoring/faultd.py`、`bsp-telemetry.py`）：通过宿主 `:8068` 读市电电压、整机功耗和 CPU 温度；按 `(mtime, size)` 缓存只读解析 `/var/lib/logs/BSP/` 里的日志，在网页上看 ETH1–ETH4 光模块 DDM / SerDes 状态和最近 48 小时 OCXO 曲线；`faultd.py` 定时巡检并同步到网页顶栏、SSH 登录 Banner 和内网 Syslog。
 - 无 iptables 的威胁情报拦截（`scripts/security/`）：每天拉 Spamhaus DROP / Feodo C2 等列表，用 `ip -force -batch` 一两秒灌进内核 `blackhole` 路由（9000 多条），再配 `dnsmasq` 域名黑洞和基于 `ip rule` + 独立路由表 `300+N` 的单机隔离。
 - 独立 Web 管理台（`pkg/webui/`）：纯 HTML/CSS/JS 加 BusyBox CGI，不用前端构建、不引外部 CDN、也不含他厂图标。能看仪表盘、端口（含光模块/SerDes）、可选 Dell OS6 交换机状态（配 600 权限 `switch.cred` 启用）、Network/ARP 和网页改 WAN、DHCP、Time/GNSS（星空图 + PTP GM + OCXO 48h 曲线）、Services、Security 和 System。

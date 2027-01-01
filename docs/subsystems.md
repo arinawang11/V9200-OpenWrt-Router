@@ -6,7 +6,7 @@
 
 ## 1. 离线 GNSS + OCXO Stratum-1 NTP & IEEE 1588v2 PTP 授时（`scripts/time/` + `pkg/gnss-status/`）
 
-V9200 主板 CMOS 电池耗尽后重启时钟会退回 2021 年，但板载 **u-blox M8 GNSS + OCXO + Si5381/AD9516 + `/dev/ptp0`** 硬件完好：
+V9200 主控板原厂无 RTC 电池，断电重启后时钟会退回 2021 年，但板载 **u-blox M8 GNSS + OCXO + Si5381/AD9516 + `/dev/ptp0`** 硬件完好：
 - **`ptp2sys.py`**：常驻宿主，读取已由 GNSS 驯服的 `/dev/ptp0` 硬件时钟持续修正系统内核时钟（偏差 ~0.2–0.7 µs，同时写入内核 `ADJ_TAI=37` 供 `CLOCK_TAI` 使用；完全离线，不依赖外网与 `natd`）。
 - **`ptpgm.py` + `ptp4l` / `pmc`**：常驻宿主，通过 `setns()` 在 OpenWrt 容器 `br-lan`（覆盖全部 ETH1–ETH4 LAN 口）上以**只读** `free_running=1` + `serverOnly=1` + `clock_servo=nullf` 模式提供 **IEEE 1588v2 UDPv4 E2E Grandmaster**（绝对不改写 `/dev/ptp0` 频偏，避免与 `HWM.EXE` 争抢锁相环）。并按宿主 `8068 /board/clk/state` 动态调用 `pmc SET GRANDMASTER_SETTINGS_NP` 切换 `clockClass`（GNSS 锁相=`6` / OCXO Holdover=`7` / 未锁=`248`）。源码补丁见 `patches/linuxptp-4.4-v9200-bridge-tai.patch`（为 `br-lan` 软件时间戳注入真 TAI +37s 并绕过 bridge 的 `ethtool -T` 误报）。
 - **`gnss-sync.py`**：优先直读宿主 `8068` BspHttpd 实时 GNSS 状态（回退 `gnsssvinfo.txt`），将星历、Fix 模式、PRN/仰角/方位角/C/N0 原子写入 `/data/run/gnss.json` 供 Web UI（含极坐标星空图与 C/N0 信号条）与 LuCI 展示。
