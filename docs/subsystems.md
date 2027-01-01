@@ -4,11 +4,19 @@
 
 ## 1. 离线 GNSS + OCXO Stratum-1 NTP 授时（`scripts/time/` + `pkg/gnss-status/`）
 
-V9200 主板 CMOS 电池耗尽后重启时钟会退回 2021 年，但板载 **u-blox M8 GNSS + OCXO + `/dev/ptp0`** 硬件完好：
+V9200 主板 CMOS 电池耗尽后重启时钟会退回 2021 年，但板载 **u-blox M8 GNSS + OCXO + Si5381/AD9516 + `/dev/ptp0`** 硬件完好：
 - **`ptp2sys.py`**：常驻宿主，读取已由 GNSS 驯服的 `/dev/ptp0` 硬件时钟持续修正系统内核时钟（完全离线，不依赖外网与 `natd`）。
-- **`gnss-sync.py`**：解析板级 GNSS 接收机日志 `gnsssvinfo.txt`，将星历、Fix 模式、PRN/仰角/方位角/C/N0 原子写入 `/data/run/gnss.json` 供 Web UI 与 LuCI 展示（注：接收机串口批量落盘会带来 100–300s 的数据年龄和 ~10s 报文滞后，不代表实际时钟误差；PRN 193–197 为北斗 GEO）。
+- **`gnss-sync.py`**：优先直读宿主 `8068` BspHttpd 实时 GNSS 状态（回退 `gnsssvinfo.txt`），将星历、Fix 模式、PRN/仰角/方位角/C/N0 原子写入 `/data/run/gnss.json` 供 Web UI（含极坐标星空图与 C/N0 信号条）与 LuCI 展示。
 - **`bootclock.sh` + `clock_probe.py`**：开机早期若系统年份 `<2024` 且 GNSS 尚未锁定，在容器 `netns` 内用多站点 HTTP `Date` 头做粗对时兜底。
 - **对外服务**：容器内 `startup.sh` 拉起 BusyBox `ntpd` 监听 UDP 123，配合 `dnsmasq` DHCP Option 42 向全内网分发时间。
+
+### 关于 NTP / PTP (IEEE 1588v2) / SyncE 支持边界
+
+| 协议 | 硬件能力 | 当前 OpenWrt 方案可用度 | 说明 |
+|---|---|---|---|
+| **NTP** | 原生支持 | **开箱即用（离线 Stratum-1）** | `u-blox M8 + OCXO` 驯服 `/dev/ptp0`，`ptp2sys.py` 锁相系统时钟（偏差 ~0.2–1 µs），`ntpd` 对内网 `UDP 123` 提供服务；断星后 OCXO 自动 Holdover。 |
+| **PTP (IEEE 1588v2)** | 原生支持（`/dev/ptp0` + `TX/RX_HARDWARE` + 前面板 `CLK` 1PPS/ToD） | **可部署 Linux `ptp4l` Grandmaster** | `ice_sw` 驱动对业务口暴露标准 Linux PHC `/dev/ptp0` 与全套 `SOF_TIMESTAMPING_TX/RX_HARDWARE`。宿主/netns 运行只读 PHC 模式的 `ptp4l`（**禁止修改 `/dev/ptp0` 频偏，避免与 `HWM.EXE` 争抢锁相环**）即可对外发 Sync/Announce。注意业务口经由 Marvell 98DX8332 交换芯片，未开启芯片 1588 TC 驻留修正时会有亚微秒~微秒级交换抖动，可满足普通实验/工业 PTP，但达不到电信 G.8275.1 Class-C `<30 ns` 指标。 |
+| **SyncE (G.8261/G.8262)** | 原生支持（Si5381 DPLL + AD9516 + `ice_sw_ae` SyncE IOCTL + `HWM` `synce_clk[0..3]`） | **开源工具不可直接配置** | Linux 4.19 无主线 `dpll` 子系统，Si5381 与 PHY 恢复时钟选源完全由闭源 `HWM.EXE` 接管；无法像主线 Linux 6.x + E810 那样用 `synce4l` 开箱实现完整主从时钟追踪与 ESMC/SSM 协议交互。 |
 
 ## 2. 板级硬件监控（`pkg/hwm-power/`）
 

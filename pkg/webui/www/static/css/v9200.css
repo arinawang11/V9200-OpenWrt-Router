@@ -278,3 +278,118 @@
     white-space: pre;
     border: 1px solid #5b6770;
 }
+
+/* ---------- Time / GNSS ---------- */
+.tm-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
+    gap: 6px;
+}
+@media (max-width: 960px) {
+    .tm-grid { grid-template-columns: repeat(2, minmax(140px, 1fr)); }
+}
+@media (max-width: 540px) {
+    .tm-grid { grid-template-columns: 1fr; }
+}
+.tm-tile {
+    display: flex;
+    flex-direction: column;
+    background: #fbfcfd;
+    border: 1px solid #a7b0b8;
+    border-top-color: #ffffff;
+    border-left-color: #ffffff;
+}
+.tm-body {
+    padding: 6px 8px 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.tm-main {
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-size: 12px;
+    font-weight: bold;
+    color: #1a1f23;
+    line-height: 1.35;
+}
+.tm-meta {
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-size: 10px;
+    color: #49535c;
+    line-height: 1.35;
+}
+.tm-sat-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.tm-sky-box {
+    flex: 0 0 236px;
+    background: #fbfcfd;
+    border: 1px solid #a7b0b8;
+    padding: 8px;
+    box-sizing: border-box;
+    text-align: center;
+}
+.tm-sky-svg {
+    display: block;
+    margin: 0 auto;
+    width: 216px;
+    height: 216px;
+}
+.tm-sky-legend {
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px solid #dce2e7;
+    font-size: 9px;
+    color: #49535c;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px 8px;
+}
+.tm-lg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+}
+.tm-lg-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+}
+.tm-lg-dot.hollow {
+    background: #ffffff;
+    border: 1.5px solid #49535c;
+    box-sizing: border-box;
+}
+.tm-tbl-box {
+    flex: 1 1 380px;
+    min-width: 0;
+}
+.cno-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.cno-track {
+    flex: 1 1 56px;
+    max-width: 90px;
+    height: 7px;
+    background: #e4e8ec;
+    border: 1px solid #c5cdd4;
+    overflow: hidden;
+}
+.cno-fill {
+    height: 100%;
+    display: block;
+}
+.cno-val {
+    min-width: 20px;
+    text-align: right;
+    font-family: "Lucida Console", Consolas, "Courier New", monospace;
+    font-weight: bold;
+}

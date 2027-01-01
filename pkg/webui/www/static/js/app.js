@@ -1243,95 +1243,169 @@ function loadDhcp() {
 }
 
 // ---------- Time / GNSS ----------
+function satMeta(prn) {
+    if (prn >= 1 && prn <= 32) return {name: 'GPS', color: '#0b66c3'};
+    if ((prn >= 33 && prn <= 64) || (prn >= 159 && prn <= 163)) return {name: '北斗', color: '#c62828'};
+    if (prn >= 193 && prn <= 197) return {name: 'QZSS', color: '#7b1fa2'};
+    if (prn >= 65 && prn <= 96) return {name: 'GLONASS', color: '#2e7d32'};
+    if (prn >= 120 && prn <= 158) return {name: 'SBAS', color: '#ef6c00'};
+    return {name: '其他', color: '#777777'};
+}
+
+function renderSkyplot(sats) {
+    var cx = 110, cy = 110, R = 86;
+    var r30 = (R * 2 / 3).toFixed(1), r60 = (R / 3).toFixed(1);
+    var parts = [
+        '<svg class="tm-sky-svg" viewBox="0 0 220 220" xmlns="http://www.w3.org/2000/svg">',
+        '<circle cx="' + cx + '" cy="' + cy + '" r="' + R + '" fill="#f7f9fb" stroke="#9aa4ad" stroke-width="1"/>',
+        '<circle cx="' + cx + '" cy="' + cy + '" r="' + r30 + '" fill="none" stroke="#d0d7de" stroke-width="0.8" stroke-dasharray="2,2"/>',
+        '<circle cx="' + cx + '" cy="' + cy + '" r="' + r60 + '" fill="none" stroke="#d0d7de" stroke-width="0.8" stroke-dasharray="2,2"/>',
+        '<line x1="' + (cx - R) + '" y1="' + cy + '" x2="' + (cx + R) + '" y2="' + cy + '" stroke="#d0d7de" stroke-width="0.8"/>',
+        '<line x1="' + cx + '" y1="' + (cy - R) + '" x2="' + cx + '" y2="' + (cy + R) + '" stroke="#d0d7de" stroke-width="0.8"/>',
+        '<text x="' + cx + '" y="14" text-anchor="middle" font-size="10" font-weight="bold" fill="#2b3238">N</text>',
+        '<text x="' + cx + '" y="214" text-anchor="middle" font-size="10" font-weight="bold" fill="#5b6770">S</text>',
+        '<text x="210" y="' + (cy + 3.5) + '" text-anchor="middle" font-size="10" font-weight="bold" fill="#5b6770">E</text>',
+        '<text x="10" y="' + (cy + 3.5) + '" text-anchor="middle" font-size="10" font-weight="bold" fill="#5b6770">W</text>',
+        '<text x="' + (cx + 3) + '" y="' + (cy - R * 2 / 3 + 9).toFixed(1) + '" font-size="8" fill="#8d979f">30°</text>',
+        '<text x="' + (cx + 3) + '" y="' + (cy - R / 3 + 9).toFixed(1) + '" font-size="8" fill="#8d979f">60°</text>'
+    ];
+    var ordered = sats.slice().sort(function(a, b) {
+        var ra = (Number(a[4]) <= 0) ? 0 : (Number(a[1]) === 2 ? 2 : 1);
+        var rb = (Number(b[4]) <= 0) ? 0 : (Number(b[1]) === 2 ? 2 : 1);
+        return ra - rb || (Number(a[4]) - Number(b[4]));
+    });
+    var seen = {};
+    ordered.forEach(function(s) {
+        var prn = Number(s[0]) || 0, state = Number(s[1]) || 0;
+        var elev = Math.max(0, Math.min(90, Number(s[2]) || 0));
+        var azim = ((Number(s[3]) || 0) % 360 + 360) % 360;
+        var cno = Number(s[4]) || 0;
+        var m = satMeta(prn);
+        seen[m.name] = m.color;
+        var dist = R * (90 - elev) / 90;
+        var rad = (azim - 90) * Math.PI / 180;
+        var x = (cx + dist * Math.cos(rad)).toFixed(1);
+        var y = (cy + dist * Math.sin(rad)).toFixed(1);
+        var used = (state === 2 && cno > 0);
+        var stLabel = used ? '参与解算' : (cno > 0 ? '仅跟踪' : '无信号');
+        var fs = prn >= 100 ? '6.5' : '7.5';
+        var tip = 'PRN ' + prn + ' · ' + m.name + ' · ' + stLabel + ' · 仰角 ' + elev + '° 方位 ' + azim + '° · ' + cno + ' dBHz';
+        parts.push('<g><title>' + esc(tip) + '</title>');
+        if (used) {
+            parts.push('<circle cx="' + x + '" cy="' + y + '" r="8.5" fill="' + m.color + '" stroke="#ffffff" stroke-width="1"/>');
+            parts.push('<text x="' + x + '" y="' + (parseFloat(y) + 2.5).toFixed(1) + '" text-anchor="middle" font-size="' + fs + '" font-weight="bold" fill="#ffffff">' + prn + '</text>');
+        } else if (cno > 0) {
+            parts.push('<circle cx="' + x + '" cy="' + y + '" r="8" fill="#ffffff" stroke="' + m.color + '" stroke-width="1.6"/>');
+            parts.push('<text x="' + x + '" y="' + (parseFloat(y) + 2.5).toFixed(1) + '" text-anchor="middle" font-size="' + fs + '" font-weight="bold" fill="' + m.color + '">' + prn + '</text>');
+        } else {
+            parts.push('<circle cx="' + x + '" cy="' + y + '" r="7" fill="#f4f6f8" stroke="#b8c1c8" stroke-width="1" stroke-dasharray="2,1.5"/>');
+            parts.push('<text x="' + x + '" y="' + (parseFloat(y) + 2.5).toFixed(1) + '" text-anchor="middle" font-size="' + fs + '" fill="#8a949c">' + prn + '</text>');
+        }
+        parts.push('</g>');
+    });
+    parts.push('</svg>');
+
+    var leg = [];
+    ['GPS', '北斗', 'QZSS', 'GLONASS', 'SBAS'].forEach(function(k) {
+        if (seen[k]) {
+            leg.push('<span class="tm-lg-item"><span class="tm-lg-dot" style="background:' + seen[k] + '"></span>' + k + '</span>');
+        }
+    });
+    leg.push('<span class="tm-lg-item"><span class="tm-lg-dot" style="background:#49535c"></span>解算</span>');
+    leg.push('<span class="tm-lg-item"><span class="tm-lg-dot hollow"></span>跟踪</span>');
+    return '<div class="tm-sky-box">' + parts.join('') +
+           '<div class="tm-sky-legend">' + leg.join('') + '</div></div>';
+}
+
+function tmTile(head, cap, ledCls, statusTxt, mainTxt, metaTxt) {
+    return '<div class="tm-tile ' + ledCls + '">' +
+        '<div class="pm-head"><span>' + head + '</span><span>' + cap + '</span></div>' +
+        '<div class="tm-body">' +
+        '<div class="pm-line"><span class="pm-led"></span><span class="pm-speed">' + statusTxt + '</span></div>' +
+        '<div class="tm-main">' + mainTxt + '</div>' +
+        '<div class="tm-meta">' + metaTxt + '</div>' +
+        '</div></div>';
+}
+
 function loadTime() {
     Promise.all([api('/api/ntp'), api('/api/gnss')]).then(function(r) {
         var n = r[0], g = r[1];
         if (!n) { renderError('time', 'Time Synchronization'); return; }
         if (currentPage !== 'time') return;
 
-        // 接收机日志的每颗星是 [PRN, 状态, 仰角, 方位角, C/N0]，**没有系统号**。
-        // 旧代码把"状态"当星座用: 状态 1 显示 GPS、2 显示北斗 —— 同一颗北斗
-        // 卫星会在两次快照之间"变成"GPS，194/195/196 那几行更是直接标错。
-        // 实测(最近 800 行): 表头第 5 字段恒等于"状态=2 的星数"(800/800 吻合),
-        // 所以表头也不带星座计数。能确定的只有 PRN 段: 北斗 GEO(BDS 59-63)
-        // 在本机日志里编号为 193-197。其余 PRN 1-63 属于 GPS 与北斗共用区间，
-        // 日志无法区分，标"未标注"而不是猜。
-        var TRACK = 2;                          // 状态字段: 2 = 参与解算
+        var TRACK = 2;
         var sats = ((g && g.sats) ? g.sats : []).slice();
         sats.sort(function(a, b) { return (Number(b[4]) || 0) - (Number(a[4]) || 0); });
+
+        var bySys = {};
         var satRows = sats.map(function(s) {
             var prn = Number(s[0]) || 0, state = Number(s[1]) || 0, cno = Number(s[4]) || 0;
-            var sysName = (prn >= 1 && prn <= 32) ? '<span style="color:#0b66c3;font-weight:bold">GPS</span>'
-                : (prn >= 193 && prn <= 197) ? '<span style="color:#7b1fa2;font-weight:bold">QZSS</span>'
-                : ((prn >= 33 && prn <= 64) || (prn >= 159 && prn <= 163)) ? '<span style="color:#c62828;font-weight:bold">北斗</span>'
-                : (prn >= 65 && prn <= 96) ? '<span style="color:#2e7d32;font-weight:bold">GLONASS</span>'
-                : (prn >= 120 && prn <= 158) ? '<span style="color:#ef6c00">SBAS</span>'
-                : '<span style="color:#999">其他</span>';
+            var m = satMeta(prn);
+            bySys[m.name] = (bySys[m.name] || 0) + 1;
             var stTxt = (state === TRACK && cno > 0)
-                ? '<span style="color:#009900">参与解算</span>'
+                ? '<span style="color:#009900;font-weight:bold">参与解算</span>'
                 : (cno > 0 ? '<span style="color:#b06f00">仅跟踪</span>'
                            : '<span style="color:#999">无信号</span>');
-            var c = cno <= 0 ? '#999' : cno >= 35 ? '#009900' : cno >= 25 ? '#ff9900' : '#cc0000';
-            return '<tr><td>' + prn + '</td><td>' + sysName + '</td><td>' + stTxt + '</td>' +
-                   '<td>' + (Number(s[2]) || 0) + '°</td><td>' + (Number(s[3]) || 0) + '°</td>' +
-                   '<td style="color:' + c + ';font-weight:bold">' + cno + '</td></tr>';
+            var c = cno <= 0 ? '#999' : cno >= 35 ? '#009900' : cno >= 25 ? '#e09100' : '#cc0000';
+            var pct = Math.max(0, Math.min(100, Math.round(cno * 100 / 50)));
+            return '<tr><td><b>' + prn + '</b></td>' +
+                   '<td><span style="color:' + m.color + ';font-weight:bold">' + m.name + '</span></td>' +
+                   '<td>' + stTxt + '</td>' +
+                   '<td>' + (Number(s[2]) || 0) + '°</td>' +
+                   '<td>' + (Number(s[3]) || 0) + '°</td>' +
+                   '<td><div class="cno-cell"><div class="cno-track"><span class="cno-fill" style="width:' + pct + '%;background:' + c + '"></span></div>' +
+                   '<span class="cno-val" style="color:' + c + '">' + cno + '</span></div></td></tr>';
         }).join('') || '<tr><td colspan="6" class="empty-hint">无卫星数据</td></tr>';
 
-        var gnssState = n.gnss_online
-            ? '<span style="color:#009900;font-weight:bold">在线</span>'
-            : '<span style="color:#cc0000;font-weight:bold">离线</span>';
-
-        // measured_offset 不是时钟误差, 是**串口缓冲滞后**。
-        // 定义: GNSS 行时间 - 读到这行的本机时间。串口按批落盘, 一行从接收机
-        // 产生到被 gnss-sync 读到常隔 10~270 s, 于是这个值几乎恒等于排队延迟。
-        // 2026-11-04 用 clock_probe.py 在容器 netns 内实测(HTTP Date 多站点
-        // 求交, n=10): 中位 offset = -0.047 s, 区间宽 0.065~0.49 s ——
-        // 本机时钟本来就是准的。旧页面把这 10~15 s 标成"实测偏差"并染红,
-        // 是把度量对象搞错了; 现在按"滞后"呈现, 不再当误差显示。
         var isLive = g && g.source === '8068-live';
         var age = (typeof n.gnss_age === 'number') ? n.gnss_age : 9999;
-        var off = (typeof n.gnss_offset === 'number') ? n.gnss_offset : null;
-        var offCell;
-        if (isLive) {
-            offCell = '<span style="color:#009900;font-weight:bold">实时硬件接口</span>' +
-                      ' <span style="color:#888;font-size:9px">直读 8068 BspHttpd（每 5s 刷新，无串口落盘滞后）</span>';
-        } else if (off === null) {
-            offCell = '<span style="color:#888">—</span>';
-        } else {
-            offCell = '<b>' + Math.abs(off).toFixed(1) + ' s</b>' +
-                      ' <span style="color:#888;font-size:9px">串口批量落盘造成的报文滞后，不是时钟误差</span>';
-        }
+        var antOk = g && Number(g.ant) === 1;
+        var usedCnt = (g && typeof g.used_count === 'number')
+            ? g.used_count
+            : sats.filter(function(x) { return Number(x[1]) === TRACK && Number(x[4]) > 0; }).length;
         var FIX_TXT = {0: '无定位', 3: '2D', 4: '3D', 5: '仅授时'};
-        var fixTxt = 'Fix ' + n.gnss_fix +
-                     (FIX_TXT[n.gnss_fix] ? '（' + FIX_TXT[n.gnss_fix] + '）' : '');
+        var fixTxt = 'Fix ' + n.gnss_fix + (FIX_TXT[n.gnss_fix] ? '（' + FIX_TXT[n.gnss_fix] + '）' : '');
+
+        var ntpUp = n.service === 'running';
+        var ptpCls = !n.ptp_online ? 'pm-down' : (n.ptp_locked ? 'pm-up' : 'pm-warn');
+        var ptpSt = !n.ptp_online ? '未接入' : (n.ptp_locked ? '已锁相' : '收敛中');
+        var ptpMain = n.ptp_online ? ('偏差 ' + Number(n.ptp_offset_us || 0).toFixed(1) + ' µs') : '—';
+        var ppm = Number(n.ptp_freq_ppm || 0);
+        var ptpMeta = (n.ptp_online && n.ptp_locked)
+            ? ('频偏 ' + (ppm >= 0 ? '+' : '') + ppm.toFixed(3) + ' ppm')
+            : (n.ptp_online ? '锁相收敛中' : '—');
+
+        var gnssCls = !n.gnss_online ? 'pm-down' : (antOk ? 'pm-up' : 'pm-warn');
+        var gnssSt = n.gnss_online ? fixTxt : '离线';
+        var gnssMain = n.gnss_online ? (antOk ? '天线正常' : '天线异常') : '—';
+        var gnssMeta = (isLive ? '实时采集' : '串口日志') + ' · ' + age + ' s';
+
+        var satCls = usedCnt >= 4 ? 'pm-up' : (sats.length > 0 ? 'pm-warn' : 'pm-down');
+        var constArr = [];
+        ['GPS', '北斗', 'QZSS', 'GLONASS', 'SBAS'].forEach(function(k) {
+            if (bySys[k]) constArr.push(k + ' ' + bySys[k]);
+        });
+        var satMetaTxt = '峰值 ' + ((g && g.cno_max) || 0) + ' dBHz' +
+                         (constArr.length ? ' · ' + constArr.join(' · ') : '');
+
+        var cards =
+            tmTile('NTP 服务', 'UDP 123', ntpUp ? 'pm-up' : 'pm-down',
+                   ntpUp ? '运行中' : '未运行', esc(n.now), esc(n.server) + ':123') +
+            tmTile('OCXO + GNSS', 'PHC', ptpCls, ptpSt, ptpMain, ptpMeta) +
+            tmTile('GNSS 接收机', 'u-blox M8', gnssCls, gnssSt, gnssMain, gnssMeta) +
+            tmTile('卫星信号', '解算 / 可见', satCls,
+                   usedCnt + ' / ' + sats.length + ' 颗',
+                   '均值 ' + ((g && g.cno_avg) || 0) + ' dBHz', satMetaTxt);
 
         document.getElementById('main-content').innerHTML = title('', 'Time Synchronization') +
-            fieldset('NTP 服务', kvRows([
-                ['当前时间', '<b>' + esc(n.now) + '</b>'],
-                ['ntpd 进程', n.service === 'running' ? '<span style="color:#009900;font-weight:bold">运行中</span>' : '<span style="color:#cc0000;font-weight:bold">未运行</span>'],
-                ['对外服务地址', esc(n.server) + ':123'],
-                ['GNSS 授时源', gnssState],
-                ['OCXO+GNSS 锁相', n.ptp_online
-                    ? (n.ptp_locked
-                        ? '<span style="color:#009900;font-weight:bold">已锁相</span> ' +
-                          '<span style="font-size:10px">偏差 ' + Number(n.ptp_offset_us || 0).toFixed(1) + ' µs · 频偏 ' +
-                          (Number(n.ptp_freq_ppm || 0) >= 0 ? '+' : '') + Number(n.ptp_freq_ppm || 0).toFixed(3) + ' ppm</span>' +
-                          ' <span style="color:#888;font-size:9px">(' + esc(n.ptp_source || '/dev/ptp0') + ')</span>'
-                        : '<span style="color:#b06f00;font-weight:bold">收敛中</span> (偏差 ' + Number(n.ptp_offset_us || 0).toFixed(1) + ' µs)')
-                    : '<span style="color:#888">未接入</span>'],
-                ['定位模式', fixTxt],
-                ['可见 / 参与解算', n.gnss_sats + ' 颗（参与解算 ' + ((g && g.used_count) || sats.filter(function(x){return Number(x[1])===TRACK;}).length) + ' 颗 · 均值 C/N0 ' + ((g && g.cno_avg) || 0) + ' dBHz）'],
-                ['星历采集通道', offCell],
-                ['数据年龄', '<span style="color:' + (age <= (isLive ? 30 : 300) ? '#009900' : '#b06f00') + '">' + age + ' s</span>' +
-                            ' <span style="color:#888;font-size:9px">' + (isLive ? '8068 实时采集，0~10 s 属正常' : '串口按批落盘，100~300 s 属正常') + '</span>']
-            ])) +
+            fieldset('Time & GNSS', '<div class="pm-panel"><div class="tm-grid">' + cards + '</div></div>') +
             fieldset('Satellites (' + sats.length + ')',
-                '<table class="port-table"><thead><tr><th>PRN</th><th>系统</th><th>状态</th><th>Elevation</th>' +
-                '<th>Azimuth</th><th>C/N0 (dBHz)</th></tr></thead><tbody>' + satRows + '</tbody></table>' +
-                '<p style="margin:6px 0 0 0;font-size:9px;color:#888">' +
-                '按板载 u-blox M8（EXT CORE 3.01 / UBX-NAV-SVINFO）标准 SV ID 映射：PRN 1-32 为 GPS，' +
-                '33-64 / 159-163 为北斗，65-96 为 GLONASS，120-158 为 SBAS，193-197 为日本 QZSS（播发 GPS 兼容 L1 信号）。' +
-                '“状态”取自接收机星表 state 字段，2=参与解算。</p>') +
+                '<div class="tm-sat-wrap">' +
+                renderSkyplot(sats) +
+                '<div class="tm-tbl-box">' +
+                '<table class="port-table"><thead><tr><th>PRN</th><th>系统</th><th>状态</th><th>仰角</th>' +
+                '<th>方位角</th><th style="min-width:110px">C/N0 (dBHz)</th></tr></thead><tbody>' +
+                satRows + '</tbody></table></div></div>') +
             titleEnd();
     });
 }
