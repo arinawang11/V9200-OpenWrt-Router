@@ -8,6 +8,9 @@
 #   * 会话落在 /tmp (tmpfs), 重启即失效, 属于预期行为
 
 DATA=/data
+[ -f "$DATA/etc/v9200.env" ] && . "$DATA/etc/v9200.env"
+LAN_IP=${LAN_IP:-192.168.10.1}
+LAN_NET3=$(printf '%s' "$LAN_IP" | awk -F. '{print $1"."$2"."$3}')
 SESSDIR=/tmp/v9200sess
 SESS_TTL=28800          # 8 小时
 PASSFILE=$DATA/etc/webui.pass
@@ -159,7 +162,7 @@ proc_alive() {
 # DHCP 静态租约只允许 LAN 内、且避开 .1(网关)/.2(交换机 SVI) 的地址
 valid_dhcp_ip() {
     case "$1" in
-        192.168.10.*) ;;
+        "${LAN_NET3}".*) ;;
         *) return 1 ;;
     esac
     printf '%s' "$1" | awk -F. '
@@ -167,6 +170,14 @@ valid_dhcp_ip() {
         { for (i = 1; i <= 4; i++)
               if ($i !~ /^[0-9]+$/ || $i < 0 || $i > 255) exit 1 }
         { exit ($4 < 3 || $4 > 254) }'
+}
+
+valid_ipv4() {
+    printf '%s' "$1" | awk -F. '
+        NF != 4 { exit 1 }
+        { for (i = 1; i <= 4; i++)
+              if ($i !~ /^[0-9]+$/ || $i < 0 || $i > 255) exit 1 }
+        { exit 0 }'
 }
 
 valid_mac() {

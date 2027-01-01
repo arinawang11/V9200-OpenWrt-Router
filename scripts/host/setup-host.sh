@@ -10,6 +10,9 @@
 
 set -e
 NAME=${1:-openwrt}
+DATA=${DATA:-/var/lib/docker/volumes/openwrt-data/_data}
+[ -f "$DATA/etc/v9200.env" ] && . "$DATA/etc/v9200.env"
+LAN_CIDR=${LAN_CIDR:-192.168.10.0/24}
 FAIL=0
 
 PID=$(docker inspect -f '{{.State.Pid}}' "$NAME" 2>/dev/null || echo 0)
@@ -74,9 +77,9 @@ for IF in eth19 eth18 eth7 eth100 eth16; do
 done
 
 # ---- 通道四: 宿主到 LAN 网段的回程路由 ----
-# LAN 客户端用 192.168.10.0/24; 宿主回包默认无此路由 (只有 192.254.0.0/16),
+# LAN 客户端用 $LAN_CIDR; 宿主回包默认无此路由 (只有 192.254.0.0/16),
 # 会导致切 DHCP 后 SSH 失联. 经管理口 eth0 发出, ARP 由容器 proxy_arp 代答.
-ip route add 192.168.10.0/24 dev eth0 2>/dev/null || true
+ip route add "$LAN_CIDR" dev eth0 2>/dev/null || true
 
 # ---- 通道五: 免费电力性能优化 (CPU performance + ice_sw IRQ 分核) ----
 # 机房电力免费: 锁定非隔离核 performance (2.2GHz), 并将各面板口硬中断打散出 CPU0,

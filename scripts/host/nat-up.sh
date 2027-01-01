@@ -38,6 +38,8 @@
 # panel-port.sh v2 已不再建 wan100; 这里再加一道与来源无关的兜底。
 
 DATA=${DATA:-/var/lib/docker/volumes/openwrt-data/_data}
+# Load user/Web-UI-managed environment overrides if present
+[ -f "$DATA/etc/v9200.env" ] && . "$DATA/etc/v9200.env"
 LOG=${NAT_LOG:-$DATA/logs/nat.log}
 PIDF=${NAT_PID:-$DATA/logs/nat.pid}
 WAN_IF=${WAN_IF:-wan100}
@@ -259,11 +261,15 @@ if [ -f "$PIDF" ]; then
             # 容器已重建, 旧进程的 netns 已失效
             REASON="tun0 不在当前 netns"
         elif [ "$NATD_STATIC" = "1" ]; then
-            # 旧进程可能是字节交换参数/DHCP 模式起的, 参数不符就必须重建,
-            # 否则"进程活着"会把错误配置一直固化下去。
+            # Static mode: restart if IP or GW changed (e.g. via Web UI /api/wan-config)
             case "$CMDL" in
-                *"--static-ip $WAN_IP "*) : ;;
-                *) REASON="natd 未按静态参数运行 (期望 --static-ip $WAN_IP)" ;;
+                *"--static-ip $WAN_IP "*"--static-gw $WAN_GW "*) : ;;
+                *) REASON="natd 静态参数变更 (期望 $WAN_IP gw $WAN_GW)" ;;
+            esac
+        elif [ "$NATD_STATIC" = "0" ]; then
+            # DHCP mode: restart if still running with --static-ip
+            case "$CMDL" in
+                *"--static-ip "*) REASON="已切换为 DHCP 模式, 重启 natd" ;;
             esac
         fi
         # ==== 2026-11-04 v2: ifindex 不变量 (可靠性验证 R4) ====

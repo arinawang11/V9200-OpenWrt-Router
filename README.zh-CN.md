@@ -50,12 +50,40 @@
 - 第三方大型二进制包（`openwrt-24.10.8-x86-64-rootfs.tar.gz`、`iproute2`、`uloop.so`、或预编译 `natd`；官方 OpenWrt 获取方式见 [docs/deployment.md](docs/deployment.md)，仓库内置 `scripts/host/nat.py` 可直接作为 Python 回退实现）；
 - 个人环境的运营商/校园网认证脚本、明文口令/哈希、真实私网拓扑、设备 MAC 表与 TLS 密钥。
 
-## 快速开始
+## 快速开始（接 LMT 一键部署 → 插 LAN 口像路由器一样网页配置）
 
-1. 先读 [docs/hardware.md](docs/hardware.md)，在你的实机上用 `dmesg` 核对网口编号，不同硬件批次接口号可能不同。
-2. 务必做好原厂分区备份，并始终保留 LMT 管理口（`192.254.1.16`）作为最后退路。
-3. 按 [docs/deployment.md](docs/deployment.md) 将 `scripts/*/*` 铺入 `/data/bin/`、`pkg/*` 铺入 `/data/pkg/`，并按 `configs/*.example` 生成你的 `/data/etc/*` 配置。
-4. 冷重启后在宿主执行 `sh /data/bin/verify_boot.sh` 验证所有子系统是否完整恢复。
+不需要手动拷贝几十个脚本或逐条敲 Docker 命令。只需要用网线直连 V9200 前面板 **LMT 管理口（`192.254.1.16`）** 跑完一站式安装，之后就能把网线插到前面板任意 LAN 口，打开浏览器像普通路由器一样设置上网。
+
+### 方式一：全离线一键打包 + LMT 推送（推荐，适合新机还没联网）
+
+1. **先在有网的电脑上**克隆仓库并运行打包脚本（自动拉取官方 OpenWrt `24.10.8` rootfs + `ip-full` + `uloop.so`，生成约 6 MB 的单文件离线包）：
+   ```sh
+   git clone https://github.com/arinawang11/V9200-OpenWrt-Router.git
+   cd V9200-OpenWrt-Router
+   sh scripts/host/prepare-bundle.sh
+   ```
+2. **把电脑网线接到 V9200 的 LMT 口**（电脑 IP 设为 `192.254.1.10/16`），上传并一键部署：
+   ```sh
+   scp v9200-offline-bundle.tar.gz root@192.254.1.16:/tmp/
+   ssh root@192.254.1.16 'tar -xzf /tmp/v9200-offline-bundle.tar.gz -C /tmp && sh /tmp/v9200-openwrt-router/install.sh'
+   ```
+   > 也可以直接在电脑上一步推装：`sh scripts/host/prepare-bundle.sh --deploy root@192.254.1.16 -- --yes`（全自动默认值：LAN `192.168.10.1/24`、WAN `DHCP`、管理台初始账密 `admin` / `v9200admin`；全程绝不改动原厂 LMT `192.254.1.16` 退路）。
+
+### 方式二：已在 V9200 宿主上（已联网或已有本地 rootfs）
+
+```sh
+sh install.sh          # 交互向导（一路回车即用开箱默认值）
+# 或零交互一键装：sh install.sh --yes --admin-pass YourStrongPass
+```
+
+### 装完后，像买来的路由器一样直接用
+
+1. **将电脑或交换机插到前面板任意 LAN 口（`ETH1` / `ETH2` / `ETH3` / `ETH4`）**，自动通过 DHCP 获取 `192.168.10.100–200` 地址；
+2. **浏览器打开 `http://192.168.10.1`（或 `https://192.168.10.1`）**，用 `admin` 和初始密码登录；
+3. **将光猫/上级网线插入 `ETH5`（WAN）**，直接在网页 **Network → WAN 上网设置** 里切换 **DHCP / 静态 IP + DNS + MTU**（保存后 15 秒内自动重载 NAT 并同步双 Flash 备份），在 **System** 页修改登录密码，在 **DHCP / Dashboard / Time / Security** 页管理租约、静态 ARP、GNSS 授时和威胁情报防护；
+4. 冷重启后在宿主执行 `sh /var/lib/docker/volumes/openwrt-data/_data/bin/verify_boot.sh` 即可一键复核全套状态。
+
+> 首次折腾不同批次 VSWD1 单板前，建议先扫一眼 [docs/hardware.md](docs/hardware.md) 核对网口编号；详细手工部署与定制说明见 [docs/deployment.md](docs/deployment.md)。
 
 ## 协议
 

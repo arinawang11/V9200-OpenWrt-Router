@@ -326,18 +326,20 @@ while true; do
             fi
         done
     fi
-    # 入向端口转发规则同理: /api 与手工编辑都只写 $DATA/etc, 重启整卷回滚会丢。
-    FWDS=$DATA/etc/nat-forward.conf
-    if [ -f "$FWDS" ]; then
+    # 入向端口转发与主配置文件 (v9200.env / dnsmasq-lan.conf) 同理: Web UI 修改后
+    # 只写 $DATA/etc, 这里自动镜像到双 Flash 备份，重启不丢。
+    for CFGF in etc/nat-forward.conf etc/v9200.env etc/dnsmasq-lan.conf; do
+        CFGS=$DATA/$CFGF
+        [ -f "$CFGS" ] || continue
         for B in "$BK1" "$BK2"; do
             [ -d "$B/etc" ] || continue
-            if ! cmp -s "$FWDS" "$B/etc/nat-forward.conf" 2>/dev/null; then
-                cp -p "$FWDS" "$B/etc/nat-forward.conf.new" 2>/dev/null &&
-                    mv "$B/etc/nat-forward.conf.new" "$B/etc/nat-forward.conf" 2>/dev/null &&
-                    log "端口转发规则已同步到 $B"
+            if ! cmp -s "$CFGS" "$B/$CFGF" 2>/dev/null; then
+                cp -p "$CFGS" "$B/$CFGF.new" 2>/dev/null &&
+                    mv "$B/$CFGF.new" "$B/$CFGF" 2>/dev/null &&
+                    log "配置文件 $CFGF 已同步到 $B"
             fi
         done
-    fi
+    done
 
     # 威胁情报 / 隔离 / webui 运行期文件兜底镜像 (2026-11-14)
     # 这些文件会被 ti_update.py(每日刷新) 与人工编辑改动; $DATA 冷启动整卷

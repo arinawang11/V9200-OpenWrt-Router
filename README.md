@@ -50,12 +50,40 @@ To keep this repository legally clean, safe, and portable across sites, it **nev
 - Compiled third-party binaries or large tarballs (`openwrt-24.10.8-x86-64-rootfs.tar.gz`, `iproute2`, `uloop.so`, or prebuilt `natd` — see [docs/deployment.md](docs/deployment.md) for official OpenWrt download links; `scripts/host/nat.py` is included as a working pure-Python fallback).
 - Site-specific ISP/campus captive-portal auth scripts, credentials, private IPs, MAC tables, or TLS keys.
 
-## Quick Start
+## Quick Start (LMT One-Stop Deploy → Plug into LAN → Configure Like a Router)
 
-1. Read [docs/hardware.md](docs/hardware.md) and confirm interface mappings (`dmesg`) on your own VSWD1 board revision before touching production ports.
-2. Back up original partitions and keep LMT (`192.254.1.16`) reachable at all times.
-3. Follow [docs/deployment.md](docs/deployment.md) to copy `scripts/*/*` into `/data/bin/`, `pkg/*` into `/data/pkg/`, and customize `configs/*.example` into `/data/etc/`.
-4. Run `sh /data/bin/verify_boot.sh` on the host after cold boot to verify every subsystem.
+You do **not** need to hand-copy scripts or manually set up Docker. Plug your computer into the V9200 **LMT** port (`192.254.1.16`, set your PC to `192.254.1.10/16`) and deploy everything in one shot:
+
+### Option A: One-Command Offline Bundle + LMT Push (Recommended when V9200 has no internet yet)
+
+1. **On your Internet-connected PC/Mac/Linux (or Windows Git Bash)**, build the ~6 MB self-contained bundle (automatically fetches official OpenWrt `24.10.8` rootfs + `ip-full` + `uloop.so`):
+   ```sh
+   git clone https://github.com/arinawang11/V9200-OpenWrt-Router.git
+   cd V9200-OpenWrt-Router
+   sh scripts/host/prepare-bundle.sh
+   ```
+2. **Connect your PC to V9200 LMT (`192.254.1.16`)** and deploy directly in one command (or pass `--deploy` in step 1):
+   ```sh
+   scp v9200-offline-bundle.tar.gz root@192.254.1.16:/tmp/
+   ssh root@192.254.1.16 'tar -xzf /tmp/v9200-offline-bundle.tar.gz -C /tmp && sh /tmp/v9200-openwrt-router/install.sh'
+   ```
+   *(Use `--yes` for zero-prompt defaults: LAN `192.168.10.1/24`, WAN `DHCP`, initial Web UI `admin` / `v9200admin`. Your LMT port `192.254.1.16` is never modified.)*
+
+### Option B: Direct Run on an Internet-Connected V9200 Host
+
+```sh
+sh install.sh          # interactive wizard (press Enter for defaults)
+# or: sh install.sh --yes --admin-pass YourStrongPass
+```
+
+### Then Use It Like a Normal Router
+
+1. **Plug your PC or switch into any front-panel LAN port (`ETH1`, `ETH2`, `ETH3`, or `ETH4`)** — DHCP automatically assigns `192.168.10.100–200`.
+2. **Open `http://192.168.10.1` (or `https://192.168.10.1`)** and sign in (`admin` / initial password).
+3. **Plug your uplink cable into `ETH5` (WAN)** and configure **WAN (DHCP / Static IPv4 + DNS + MTU)** under **Network**, change the admin password under **System**, and manage **DHCP / Static ARP / GNSS NTP / Security** directly in the browser.
+4. *(Optional)* Verify cold-boot persistence anytime on the host with `sh /var/lib/docker/volumes/openwrt-data/_data/bin/verify_boot.sh`.
+
+> Before deploying on a different VSWD1 revision, skim [docs/hardware.md](docs/hardware.md) and confirm `dmesg` interface names; full manual/custom steps live in [docs/deployment.md](docs/deployment.md).
 
 ## License
 

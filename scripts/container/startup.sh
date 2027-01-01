@@ -6,10 +6,16 @@
 set -e
 
 DATA=/data
+[ -f "$DATA/etc/v9200.env" ] && . "$DATA/etc/v9200.env"
+LAN_IP=${LAN_IP:-192.168.10.1}
+LAN_CIDR=${LAN_CIDR:-192.168.10.0/24}
+LAN_PREFIX=${LAN_CIDR#*/}
+[ "$LAN_PREFIX" = "$LAN_CIDR" ] && LAN_PREFIX=24
+NAT_TZ=${NAT_TZ:-CST-8}
 PKG=$DATA/pkg/hwm-power
 
-# 容器根无 /tmp/TZ 时默认 UTC，导致 arp-static.log 等时间戳慢 8 小时；统一设为 CST-8
-echo 'CST-8' > /tmp/TZ 2>/dev/null || true
+# 容器根无 /tmp/TZ 时默认 UTC，导致 arp-static.log 等时间戳慢 8 小时；统一设为 $NAT_TZ
+echo "$NAT_TZ" > /tmp/TZ 2>/dev/null || true
 
 log() {
     case "$*" in
@@ -115,8 +121,8 @@ for p in eth19 eth18 eth7 eth100; do
 done
 ip link set br-lan up
 set_mac_if_diff br-lan 02:00:00:00:21:01
-ip addr add 192.168.10.1/24 dev br-lan 2>/dev/null || true
-log "br-lan 已配置 192.168.10.1/24 (ETH1-4: eth19/eth18/eth7/eth100, isolated=on)"
+ip addr add "$LAN_IP/$LAN_PREFIX" dev br-lan 2>/dev/null || true
+log "br-lan 已配置 $LAN_IP/$LAN_PREFIX (ETH1-4: eth19/eth18/eth7/eth100, isolated=on)"
 
 # ---- WAN 口 ETH5 (eth16) MAC ----
 # 芯片默认 MAC 00:00:00:00:21:00 属无效 OUI, 上游交换机/路由器可能当无效帧丢弃。
@@ -228,8 +234,8 @@ UH_LINE=$(ps w 2>/dev/null | grep '[u]httpd' | head -1)
 if [ -z "$UH_LINE" ]; then
     /usr/sbin/uhttpd -h "$WEBUI_ROOT" -r "$WEBUI_TITLE" -x "$WEBUI_CGI" \
         -t 100 -T 30 -k 20 -A 1 -n 3 -N 100 -R \
-        -p 192.168.99.2:80 -p 192.254.1.17:80 -p 192.168.10.1:80 \
-        -s 192.168.99.2:443 -s 192.254.1.17:443 -s 192.168.10.1:443 \
+        -p 192.168.99.2:80 -p 192.254.1.17:80 -p "$LAN_IP:80" \
+        -s 192.168.99.2:443 -s 192.254.1.17:443 -s "$LAN_IP:443" \
         -C "$DATA/etc/uhttpd/uhttpd.crt" -K "$DATA/etc/uhttpd/uhttpd.key" \
         -u /ubus -U /var/run/ubus/ubus.sock || log "uhttpd 启动失败"
     log "uhttpd 已启动 (根=$WEBUI_ROOT)"
@@ -238,8 +244,8 @@ elif ! echo "$UH_LINE" | grep -q -- "-h $WEBUI_ROOT" || echo "$UH_LINE" | grep -
     sleep 1
     /usr/sbin/uhttpd -h "$WEBUI_ROOT" -r "$WEBUI_TITLE" -x "$WEBUI_CGI" \
         -t 100 -T 30 -k 20 -A 1 -n 3 -N 100 -R \
-        -p 192.168.99.2:80 -p 192.254.1.17:80 -p 192.168.10.1:80 \
-        -s 192.168.99.2:443 -s 192.254.1.17:443 -s 192.168.10.1:443 \
+        -p 192.168.99.2:80 -p 192.254.1.17:80 -p "$LAN_IP:80" \
+        -s 192.168.99.2:443 -s 192.254.1.17:443 -s "$LAN_IP:443" \
         -C "$DATA/etc/uhttpd/uhttpd.crt" -K "$DATA/etc/uhttpd/uhttpd.key" \
         -u /ubus -U /var/run/ubus/ubus.sock || log "uhttpd 重启失败"
     log "uhttpd 已切换文档根 -> $WEBUI_ROOT"
@@ -280,7 +286,7 @@ if ! ps w | grep -q '[d]ropbear'; then
         # (同父口 macvlan 兄弟在内核内短路, 根本没上线), 极易误判为网络故障。
         # LMT 侧唯一可达的地址是宿主 192.254.1.16。
         DP_ARGS=""
-        for A in 192.168.10.1; do
+        for A in "$LAN_IP"; do
             if ip addr show 2>/dev/null | grep -q "inet $A/"; then
                 DP_ARGS="$DP_ARGS -p $A:22"
             fi
@@ -346,7 +352,7 @@ fi
 # 镜像自带 /etc/resolv.conf = 8.8.8.8/8.8.4.4, 上游网络不通 (实测 nslookup 直接超时),
 # 容器内所有走 libc 解析的程序都会静默卡 5-10 s。指向本地 dnsmasq。
 # 容器根文件系统是 tmpfs, 每次启动都会退回镜像内容, 所以必须在这里修正。
-printf 'nameserver 127.0.0.1\nnameserver 192.168.10.1\n' > /etc/resolv.conf 2>/dev/null &&
-    log "resolv.conf 已指向本地 dnsmasq (原 8.8.8.8 在上游网络不可达)"
+printf 'nameserver 127.0.0.1\nnameserver %s\n' "$LAN_IP" > /etc/resolv.conf 2>/dev/null &&
+    log "resolv.conf 已指向本地 dnsmasq ($LAN_IP)"
 
 log "完成"

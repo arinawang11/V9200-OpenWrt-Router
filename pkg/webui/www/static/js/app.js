@@ -1093,8 +1093,48 @@ function loadSwitch() {
 }
 
 // ---------- Network ----------
+function toggleWanModeFields() {
+    var sel = document.getElementById('wan-mode');
+    if (!sel) return;
+    var isStatic = sel.value === 'static';
+    ['wan-ip', 'wan-gw'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) {
+            el.disabled = !isStatic;
+            el.style.background = isStatic ? '#fff' : '#f0f2f5';
+        }
+    });
+}
+
+function saveWanConfig() {
+    var mode = document.getElementById('wan-mode').value;
+    var ip   = document.getElementById('wan-ip').value.trim();
+    var gw   = document.getElementById('wan-gw').value.trim();
+    var dns1 = document.getElementById('wan-dns1').value.trim();
+    var dns2 = document.getElementById('wan-dns2').value.trim();
+    var mtu  = document.getElementById('wan-mtu').value.trim() || '1500';
+    var ipv4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+    if (mode === 'static') {
+        if (!ipv4.test(ip)) { showToast('请输入合法的静态 WAN IPv4 地址', 'error'); return; }
+        if (!ipv4.test(gw)) { showToast('请输入合法的默认网关 IPv4 地址', 'error'); return; }
+    }
+    if (dns1 && !ipv4.test(dns1)) { showToast('主 DNS 地址格式不正确', 'error'); return; }
+    if (dns2 && !ipv4.test(dns2)) { showToast('备 DNS 地址格式不正确', 'error'); return; }
+    postApi('/api/wan-config', {
+        mode: mode, wan_ip: ip, wan_gw: gw, wan_dns: dns1, dns2: dns2, mtu: mtu
+    }).then(function(d) {
+        if (d && d.ok) {
+            showToast(d.message || 'WAN 配置已保存', 'success');
+            setTimeout(function() { if (currentPage === 'network') loadNetwork(); }, 2500);
+        } else {
+            showToast((d && d.error) || '保存失败', 'error');
+        }
+    });
+}
+
 function loadNetwork() {
-    api('/api/network').then(function(d) {
+    Promise.all([api('/api/network'), api('/api/wan-config')]).then(function(res) {
+        var d = res[0], w = res[1] || {};
         if (!d) { renderError('network', 'Network Configuration'); return; }
         if (currentPage !== 'network') return;
         var ifRows = (d.interfaces || []).map(function(i) {
@@ -1106,7 +1146,31 @@ function loadNetwork() {
             return '<tr><td>' + esc(r.dst) + '</td><td>' + esc(r.via || '-') + '</td><td>' + esc(r.dev || '-') + '</td></tr>';
         }).join('');
 
+        var isStatic = w.mode === 'static';
+        var wanForm = '<div class="sw-cfg">' +
+            '<div class="sw-row"><label style="width:76px;flex:0 0 76px">接入方式</label>' +
+            '<select id="wan-mode" class="host-sort" onchange="toggleWanModeFields()">' +
+            '<option value="dhcp"' + (!isStatic ? ' selected' : '') + '>自动获取 IP (DHCP)</option>' +
+            '<option value="static"' + (isStatic ? ' selected' : '') + '>静态 IPv4 (Static /32)</option>' +
+            '</select>' +
+            '<span class="sw-hint">当前口: <b>' + esc(w.wan_if || 'wan100') + '</b> (' + esc(w.wan_oper || '-') +
+            (w.wan_live_ip ? ', ' + esc(w.wan_live_ip) : '') + ') · NAT 引擎: <b>' + esc(w.nat_impl || 'py') + '</b></span></div>' +
+            '<div class="sw-row"><label style="width:76px;flex:0 0 76px">WAN IP</label>' +
+            '<input id="wan-ip" type="text" style="width:140px" value="' + esc(w.wan_ip || '') + '" placeholder="203.0.113.10">' +
+            '<label style="width:58px;flex:0 0 58px">默认网关</label>' +
+            '<input id="wan-gw" type="text" style="width:140px" value="' + esc(w.wan_gw || '') + '" placeholder="203.0.113.1"></div>' +
+            '<div class="sw-row"><label style="width:76px;flex:0 0 76px">主 DNS</label>' +
+            '<input id="wan-dns1" type="text" style="width:140px" value="' + esc(w.wan_dns || '223.5.5.5') + '" placeholder="223.5.5.5">' +
+            '<label style="width:58px;flex:0 0 58px">备 DNS</label>' +
+            '<input id="wan-dns2" type="text" style="width:140px" value="' + esc(w.dns2 || '') + '" placeholder="119.29.29.29 (可选)">' +
+            '<label style="width:36px;flex:0 0 36px">MTU</label>' +
+            '<input id="wan-mtu" type="text" style="width:56px" value="' + esc(w.mtu || '1500') + '"></div>' +
+            '<div class="sw-row"><button class="btn btn-primary btn-sm" onclick="saveWanConfig()">保存并应用</button>' +
+            '<span class="sw-hint">保存到 /data/etc/v9200.env 与 dnsmasq，约 15 秒内宿主 watchdog 自动重载 NAT 并同步至双 Flash 备份。</span></div>' +
+            '</div>';
+
         document.getElementById('main-content').innerHTML = title('', 'Network Configuration') +
+            fieldset('WAN 上网设置 (ETH5)', wanForm) +
             fieldset('Interfaces',
                 '<table class="port-table"><thead><tr><th>Interface</th><th>State</th><th>IP</th><th>MAC</th></tr></thead><tbody>' +
                 ifRows + '</tbody></table>') +
@@ -1117,6 +1181,7 @@ function loadNetwork() {
                 ' &nbsp; <b>出接口:</b> ' + esc(d.gateway_dev || '-') +
                 (d.blackhole_count ? ' &nbsp; <span style="color:#666">（已折叠 ' + d.blackhole_count + ' 条威胁情报黑洞路由，详见 Security 页）</span>' : '') + '</p>') +
             titleEnd();
+        toggleWanModeFields();
     });
 }
 

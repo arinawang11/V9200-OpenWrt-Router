@@ -2,7 +2,30 @@
 
 本指南适用于在 **V9200 原厂宿主** 上从零部署或升级整套 OpenWrt 24.10.8 软路由与网关套件。操作前请务必保持 LMT 管理口（`192.254.1.16`）直连可达，并先备份原厂关键分区。
 
-## 1. 准备依赖文件（本仓库不含二进制）
+## 0. 一站式自动部署（推荐，接 LMT 一步到位）
+
+如果你希望**几分钟内把一台空白 V9200 直接变成“插 LAN 口就能网页设置”的路由器**，直接使用仓库根目录的 `install.sh` + `scripts/host/prepare-bundle.sh`：
+
+```sh
+# 1) 在有网的电脑上拉取官方 OpenWrt 24.10.8 rootfs + ip-full + uloop.so 并打成单文件离线包 (~6 MB)
+sh scripts/host/prepare-bundle.sh
+
+# 2) 将电脑直连 V9200 LMT 口 (192.254.1.16，电脑设 192.254.1.10/16)，上传并运行一站式安装
+scp v9200-offline-bundle.tar.gz root@192.254.1.16:/tmp/
+ssh root@192.254.1.16 'tar -xzf /tmp/v9200-offline-bundle.tar.gz -C /tmp && sh /tmp/v9200-openwrt-router/install.sh'
+```
+
+`install.sh` 会自动完成：
+- 创建持久卷 `openwrt-data`、导入 `openwrt:base` 镜像、创建并启动 `--network none` 容器；
+- 铺设全部宿主/容器/授时/监控/安全脚本及自研 Web UI，自动生成 `v9200.env`、`dnsmasq-lan.conf` 和加盐 SHA-256 `webui.pass`；
+- 拉起 `setup-host.sh` → `startup.sh` → `panel-port.sh`（ETH1–ETH4 四口即插即用 LAN + `isolated=on`）→ `nat-up.sh`（默认自带 `nat.py` 开箱即通；如你自行编译了 C 版 `natd` 放进 `/data/bin/natd` 会自动切换）；
+- 同步双 Flash 备份（`/mnt/flash/autotest/openwrt-backup{,-b}`）、安装开机自启 `/mnt/flash/autotest/autostart.sh` 并拉起 `watchdog.sh`。
+
+部署完毕后直接把网线插到前面板 **ETH1–ETH4** 任意口，浏览器打开 `http://192.168.10.1` 登录，在 **Network → WAN 上网设置** 里配置 ETH5 上网（DHCP 或静态 IPv4 + DNS + MTU）即可，无需再登宿主改配置文件。
+
+*(如要完全手工分步部署，可继续参考下文第 1–6 节。)*
+
+## 1. 手工准备依赖文件（本仓库不含二进制）
 
 1. **OpenWrt x86/64 rootfs**：从 OpenWrt 官方下载 `openwrt-24.10.8-x86-64-rootfs.tar.gz`（约 4.6 MB）放到持久卷根目录 `/data/`。
 2. **`iproute2`（`ip-full`）**：容器内 BusyBox `ip` 不支持 `bridge_slave isolated on`。从官方 OpenWrt 24.10.8 `ip-full` + `libbpf` + `libelf` 包解出二进制与 `.so` 放到 `/data/pkg/iproute2/`（见 `scripts/container/startup.sh` 与 `scripts/host/panel-port.sh`）。

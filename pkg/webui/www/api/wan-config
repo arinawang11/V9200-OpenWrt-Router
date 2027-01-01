@@ -1,0 +1,119 @@
+#!/bin/sh
+# GET/POST /api/wan-config —— 像常规路由器一样在网页里配置 WAN（DHCP / 静态 IP + DNS + MTU）
+# 修改后原子写入 /data/etc/v9200.env 与 /data/etc/dnsmasq-lan.conf：
+#   * dnsmasq 立即重载新上游 DNS
+#   * 宿主 watchdog 每 15s 调 nat-up.sh 自动检测参数变化并重启 NAT + 同步双 Flash 备份
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+ENVF=$DATA/etc/v9200.env
+DNSMASQ_CONF=$DATA/etc/dnsmasq-lan.conf
+
+set_env_kv() { # $1=KEY $2=VAL $3=FILE
+    awk -v k="$1" -v v="$2" '
+        BEGIN { done = 0 }
+        $0 ~ ("^" k "=") { print k "=" v; done = 1; next }
+        { print }
+        END { if (!done) print k "=" v }
+    ' "$3" > "$3.tmp" && mv -f "$3.tmp" "$3"
+}
+
+if [ "${REQUEST_METHOD:-GET}" = "POST" ]; then
+    read_body
+    MODE=$(form_val mode)
+    WIP=$(form_val wan_ip)
+    WGW=$(form_val wan_gw)
+    DNS1=$(form_val wan_dns)
+    DNS2=$(form_val dns2)
+    MTU=$(form_val mtu)
+
+    case "$MODE" in
+        dhcp|static) ;;
+        *) die_json "接入方式只支持 dhcp 或 static" ;;
+    esac
+
+    if [ "$MODE" = "static" ]; then
+        valid_ipv4 "$WIP" || die_json "无效的 WAN IPv4 地址"
+        valid_ipv4 "$WGW" || die_json "无效的默认网关 IPv4 地址"
+        NATD_STATIC_VAL=1
+    else
+        NATD_STATIC_VAL=0
+    fi
+
+    [ -n "$DNS1" ] || DNS1="223.5.5.5"
+    valid_ipv4 "$DNS1" || die_json "无效的主 DNS 地址"
+    if [ -n "$DNS2" ]; then
+        valid_ipv4 "$DNS2" || die_json "无效的备 DNS 地址"
+    fi
+
+    [ -n "$MTU" ] || MTU="1500"
+    case "$MTU" in ''|*[!0-9]*) die_json "MTU 必须为整数" ;; esac
+    if [ "$MTU" -lt 576 ] || [ "$MTU" -gt 1500 ]; then
+        die_json "MTU 范围须在 576-1500 之间"
+    fi
+
+    mkdir -p "$DATA/etc"
+    [ -f "$ENVF" ] || : > "$ENVF"
+    set_env_kv "NATD_STATIC" "$NATD_STATIC_VAL" "$ENVF" || die_json "写入 v9200.env 失败"
+    if [ "$MODE" = "static" ]; then
+        set_env_kv "WAN_IP" "$WIP" "$ENVF" || die_json "写入 WAN_IP 失败"
+        set_env_kv "WAN_GW" "$WGW" "$ENVF" || die_json "写入 WAN_GW 失败"
+    fi
+    set_env_kv "WAN_DNS" "$DNS1" "$ENVF" || die_json "写入 WAN_DNS 失败"
+    set_env_kv "NAT_MTU" "$MTU" "$ENVF" || die_json "写入 NAT_MTU 失败"
+
+    # 同步更新 dnsmasq 上游 DNS 并重载
+    if [ -f "$DNSMASQ_CONF" ]; then
+        awk -v d1="$DNS1" -v d2="$DNS2" '
+            BEGIN { wrote = 0 }
+            /^server=/ {
+                if (!wrote) {
+                    print "server=" d1
+                    if (d2 != "") print "server=" d2
+                    wrote = 1
+                }
+                next
+            }
+            { print }
+            END {
+                if (!wrote) {
+                    print "server=" d1
+                    if (d2 != "") print "server=" d2
+                }
+            }
+        ' "$DNSMASQ_CONF" > "$DNSMASQ_CONF.tmp" && mv -f "$DNSMASQ_CONF.tmp" "$DNSMASQ_CONF"
+        if dnsmasq --test -C "$DNSMASQ_CONF" >/dev/null 2>&1; then
+            kill $(pidof dnsmasq) 2>/dev/null || true
+            sleep 1
+            /usr/sbin/dnsmasq -C "$DNSMASQ_CONF" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    send_json '{"ok":true,"message":"WAN 配置已保存，约 15 秒内自动重载 NAT 并同步至双 Flash 备份"}'
+    exit 0
+fi
+
+# ---- GET ----
+WAN_IF_CUR=${WAN_IF:-wan100}
+MODE_CUR="dhcp"
+[ "${NATD_STATIC:-0}" = "1" ] && MODE_CUR="static"
+DNS1_CUR=$(sed -n 's/^server=//p' "$DNSMASQ_CONF" 2>/dev/null | sed -n '1p')
+DNS2_CUR=$(sed -n 's/^server=//p' "$DNSMASQ_CONF" 2>/dev/null | sed -n '2p')
+[ -n "$DNS1_CUR" ] || DNS1_CUR=${WAN_DNS:-223.5.5.5}
+WAN_OPER=$(cat "/sys/class/net/$WAN_IF_CUR/operstate" 2>/dev/null || echo "unknown")
+WAN_LIVE_IP=$(ip -4 -o addr show dev "$WAN_IF_CUR" 2>/dev/null | awk '{print $4}' | head -1)
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"mode":%s,"wan_if":%s,"wan_oper":%s,"wan_live_ip":%s,"wan_ip":%s,"wan_gw":%s,"wan_dns":%s,"dns2":%s,"mtu":%s,"lan_ip":%s,"lan_cidr":%s,"nat_impl":%s}\n' \
+    "$(jstr "$MODE_CUR")" \
+    "$(jstr "$WAN_IF_CUR")" \
+    "$(jstr "$WAN_OPER")" \
+    "$(jstr "$WAN_LIVE_IP")" \
+    "$(jstr "${WAN_IP:-}")" \
+    "$(jstr "${WAN_GW:-}")" \
+    "$(jstr "$DNS1_CUR")" \
+    "$(jstr "$DNS2_CUR")" \
+    "$(jstr "${NAT_MTU:-1500}")" \
+    "$(jstr "${LAN_IP:-192.168.10.1}")" \
+    "$(jstr "${LAN_CIDR:-192.168.10.0/24}")" \
+    "$(jstr "${NAT_IMPL:-py}")"
