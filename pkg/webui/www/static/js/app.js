@@ -228,7 +228,7 @@ function arpManualBind() {
     if (!ipEl || !macEl) return;
     var ip = ipEl.value.trim();
     var mac = macEl.value.trim();
-    if (!/^10\.123\.45\.([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$/.test(ip)) {
+    if (!/^192\.168\.10\.([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$/.test(ip)) {
         showToast('IP 必须是 192.168.10.1-254', 'error');
         return;
     }
@@ -261,7 +261,7 @@ function dhcpStaticAdd() {
     var mac = macEl.value.trim().toLowerCase();
     var name = nameEl.value.trim();
 
-    if (!/^10\.123\.45\.([3-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$/.test(ip)) {
+    if (!/^192\.168\.10\.([3-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$/.test(ip)) {
         showToast('IP 必须是 192.168.10.3-254（.1 是网关，.2 是交换机）', 'error');
         return;
     }
@@ -844,8 +844,55 @@ function showHealth() {
 }
 
 // ---------- Ports ----------
+function renderOpticalPanel(opt) {
+    if (!opt || !opt.ports || !opt.ports.length) return '';
+    var rows = opt.ports.map(function(p) {
+        var phy = (p.ifmode || '-') +
+                  (p.speed ? ' · ' + p.speed : (p.speed_cfg ? ' · ' + p.speed_cfg : '')) +
+                  (p.fec ? ' · ' + p.fec : '');
+        var badge = p.inserted
+            ? '<span class="opt-badge in">在位</span>'
+            : '<span class="opt-badge out">未插模块</span>';
+        var vend = p.inserted
+            ? (esc(p.vendor || '-') + (p.pn ? ' · ' + esc(p.pn) : ''))
+            : '<span style="color:#888">—</span>';
+        var snMed = p.inserted
+            ? ('<span class="mono-sm">' + esc(p.sn || '-') + '</span>' +
+               (p.media ? ' <span style="color:#49535c">· ' + esc(p.media) + '</span>' : ''))
+            : '<span style="color:#888">—</span>';
+        var ddm;
+        if (!p.inserted) {
+            ddm = '<span style="color:#888">—</span>';
+        } else if (p.has_ddm) {
+            var parts = [];
+            if (p.temp_c !== null && p.temp_c !== undefined) parts.push(Number(p.temp_c).toFixed(1) + ' °C');
+            if (p.tx_dbm !== null && p.tx_dbm !== undefined) parts.push('TX ' + Number(p.tx_dbm).toFixed(1) + ' dBm');
+            if (p.rx_dbm !== null && p.rx_dbm !== undefined) parts.push('RX ' + Number(p.rx_dbm).toFixed(1) + ' dBm');
+            if (p.bias_ma !== null && p.bias_ma !== undefined) parts.push(Number(p.bias_ma).toFixed(1) + ' mA');
+            ddm = '<span class="mono-sm">' + esc(parts.join(' · ') || '-') + '</span>';
+        } else {
+            ddm = '<span style="color:#6c7680">无源铜缆 (无 DDM)</span>';
+        }
+        return '<tr>' +
+            '<td><b>' + esc(p.name) + '</b></td>' +
+            '<td class="mono-sm">' + esc(p.cage) + '<div style="color:#6c7680">' + esc(p.phy_lane) + '</div></td>' +
+            '<td class="mono-sm">' + esc(phy) + '</td>' +
+            '<td>' + badge + '</td>' +
+            '<td>' + vend + '</td>' +
+            '<td>' + snMed + '</td>' +
+            '<td>' + ddm + '</td>' +
+            '</tr>';
+    }).join('');
+    return fieldset('Optical Transceivers &amp; SerDes (E822-X)',
+        '<table class="port-table"><thead><tr>' +
+        '<th>端口</th><th>封装 / 通道</th><th>SerDes / FEC</th><th>模块状态</th>' +
+        '<th>厂商 / 型号</th><th>序列号 / 介质</th><th>DDM 遥测</th>' +
+        '</tr></thead><tbody>' + rows + '</tbody></table>');
+}
+
 function loadPorts() {
-    api('/api/ports').then(function(d) {
+    Promise.all([api('/api/ports'), api('/api/optical')]).then(function(res) {
+        var d = res[0], opt = res[1];
         if (!d) { renderError('ports', 'Interfaces / Ports'); return; }
         if (currentPage !== 'ports') return;
         var rows = (d.ports || []).filter(function(p) { return p.iface !== 'lo'; }).map(function(p) {
@@ -880,6 +927,7 @@ function loadPorts() {
                 '<p style="margin-top:6px;font-size:9px;color:#888">' +
                 'Err/Drop 是网卡累计计数（错误 + 丢弃），掉电或驱动重载前不会归零，' +
                 '数值长期不动即无新增；首页不再显示该指标。</p>') +
+            renderOpticalPanel(opt) +
             titleEnd();
     });
 }
@@ -1327,9 +1375,87 @@ function tmTile(head, cap, ledCls, statusTxt, mainTxt, metaTxt) {
         '</div></div>';
 }
 
+function renderOcxoChart(o) {
+    if (!o || !o.available || !o.points || o.points.length < 2) return '';
+    var pts = o.points;
+    var cur = o.current || pts[pts.length - 1];
+    var W = 680, H = 156, L = 44, R = 44, T = 14, B = 24;
+    var pw = W - L - R, ph = H - T - B;
+
+    var dMin = Number(o.dac_min), dMax = Number(o.dac_max);
+    var dPad = Math.max(0.08, (dMax - dMin) * 0.22);
+    dMin -= dPad; dMax += dPad;
+    var tMin = Number(o.temp_min), tMax = Number(o.temp_max);
+    var tPad = Math.max(0.5, (tMax - tMin) * 0.22);
+    tMin -= tPad; tMax += tPad;
+
+    var xOf = function(i) { return L + (i * pw) / (pts.length - 1); };
+    var yDac = function(v) { return T + ph - ((v - dMin) / (dMax - dMin)) * ph; };
+    var yTmp = function(v) { return T + ph - ((v - tMin) / (tMax - tMin)) * ph; };
+
+    var dacPoly = [], tmpPoly = [];
+    for (var i = 0; i < pts.length; i++) {
+        var x = xOf(i).toFixed(1);
+        dacPoly.push(x + ',' + yDac(Number(pts[i].dac)).toFixed(1));
+        tmpPoly.push(x + ',' + yTmp(Number(pts[i].temp)).toFixed(1));
+    }
+
+    var grid = '';
+    for (var g = 0; g <= 3; g++) {
+        var gy = (T + (ph * g) / 3).toFixed(1);
+        var dv = (dMax - ((dMax - dMin) * g) / 3).toFixed(2);
+        var tv = (tMax - ((tMax - tMin) * g) / 3).toFixed(1);
+        grid += '<line x1="' + L + '" y1="' + gy + '" x2="' + (W - R) + '" y2="' + gy +
+                '" stroke="#dce2e7" stroke-width="1" stroke-dasharray="2,2"/>' +
+                '<text x="' + (L - 5) + '" y="' + (Number(gy) + 3) + '" text-anchor="end" font-size="9" fill="#1a6bc4">' + dv + '</text>' +
+                '<text x="' + (W - R + 5) + '" y="' + (Number(gy) + 3) + '" text-anchor="start" font-size="9" fill="#c26a00">' + tv + '°</text>';
+    }
+
+    var xLabels = '';
+    var ticks = [0, Math.floor((pts.length - 1) * 0.25), Math.floor((pts.length - 1) * 0.5), Math.floor((pts.length - 1) * 0.75), pts.length - 1];
+    var seenX = {};
+    ticks.forEach(function(ti) {
+        if (seenX[ti] || !pts[ti]) return;
+        seenX[ti] = true;
+        var tx = xOf(ti).toFixed(1);
+        var anchor = ti === 0 ? 'start' : (ti === pts.length - 1 ? 'end' : 'middle');
+        xLabels += '<text x="' + tx + '" y="' + (H - 6) + '" text-anchor="' + anchor + '" font-size="9" fill="#5b6670">' + esc(pts[ti].t) + '</text>';
+    });
+
+    var lastX = xOf(pts.length - 1).toFixed(1);
+    var lastDacY = yDac(Number(cur.dac)).toFixed(1);
+    var lastTmpY = yTmp(Number(cur.temp)).toFixed(1);
+    var dlt = Number(cur.delta || 0);
+    var dltStr = (dlt >= 0 ? '+' : '') + dlt.toFixed(2);
+
+    var svg = '<svg class="ocxo-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+        grid +
+        '<rect x="' + L + '" y="' + T + '" width="' + pw + '" height="' + ph + '" fill="none" stroke="#c5cdd4" stroke-width="1"/>' +
+        '<polyline fill="none" stroke="#d97706" stroke-width="1.6" points="' + tmpPoly.join(' ') + '"/>' +
+        '<polyline fill="none" stroke="#1a6bc4" stroke-width="1.9" points="' + dacPoly.join(' ') + '"/>' +
+        '<circle cx="' + lastX + '" cy="' + lastTmpY + '" r="3" fill="#d97706"/>' +
+        '<circle cx="' + lastX + '" cy="' + lastDacY + '" r="3" fill="#1a6bc4"/>' +
+        xLabels +
+        '</svg>';
+
+    var head = '<div class="ocxo-head"><div class="ocxo-kpis">' +
+        '<span class="ocxo-kpi">DAC <b>' + Number(cur.dac).toFixed(2) + '</b> (' + dltStr + ')</span>' +
+        '<span class="ocxo-kpi">晶振温度 <b>' + Number(cur.temp).toFixed(1) + ' °C</b></span>' +
+        '<span class="ocxo-kpi">区间 <b>' + Number(o.dac_min).toFixed(2) + '–' + Number(o.dac_max).toFixed(2) +
+        '</b> · <b>' + Number(o.temp_min).toFixed(1) + '–' + Number(o.temp_max).toFixed(1) + ' °C</b></span>' +
+        '<span class="ocxo-kpi">最新 <b>' + esc(cur.t) + '</b></span>' +
+        '</div><div class="ocxo-legend">' +
+        '<span><span class="ocxo-lg-line" style="background:#1a6bc4"></span>DAC 调谐值 (左轴)</span>' +
+        '<span><span class="ocxo-lg-line" style="background:#d97706"></span>OCXO 温度 °C (右轴)</span>' +
+        '</div></div>';
+
+    return fieldset('OCXO 恒温晶振趋势 (' + pts.length + 'h)',
+        head + '<div class="ocxo-chart-box">' + svg + '</div>');
+}
+
 function loadTime() {
-    Promise.all([api('/api/ntp'), api('/api/gnss')]).then(function(r) {
-        var n = r[0], g = r[1];
+    Promise.all([api('/api/ntp'), api('/api/gnss'), api('/api/ocxo')]).then(function(r) {
+        var n = r[0], g = r[1], ocxo = r[2];
         if (!n) { renderError('time', 'Time Synchronization'); return; }
         if (currentPage !== 'time') return;
 
@@ -1408,6 +1534,7 @@ function loadTime() {
 
         document.getElementById('main-content').innerHTML = title('', 'Time Synchronization') +
             fieldset('Time & GNSS', '<div class="pm-panel"><div class="tm-grid">' + cards + '</div></div>') +
+            renderOcxoChart(ocxo) +
             fieldset('Satellites (' + sats.length + ')',
                 '<div class="tm-sat-wrap">' +
                 renderSkyplot(sats) +

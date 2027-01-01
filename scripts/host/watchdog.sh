@@ -267,6 +267,16 @@ while true; do
         fi
     fi
 
+    # 隔离核分流 (CPU 21-23: natd / PTP+NTP 专核 / 控制面, 幂等无感)
+    if [ -f "$DATA/bin/cpu-offload.py" ] && [ -x /usr/bin/python2 ]; then
+        /usr/bin/python2 "$DATA/bin/cpu-offload.py" >/dev/null 2>&1 || true
+    fi
+
+    # BSP 只读遥测导出 (clockocxolog.txt -> ocxo.json, OptMoni/BspMoni -> optical.json, 按 mtime 缓存)
+    if [ -f "$DATA/bin/bsp-telemetry.py" ] && [ -x /usr/bin/python2 ]; then
+        /usr/bin/python2 "$DATA/bin/bsp-telemetry.py" >/dev/null 2>&1 || true
+    fi
+
     # 故障检测/广播守护 faultd (2026-11-02): 网页故障条与 ssh banner 的唯一数据源
     FPIDF=$DATA/run/faultd.pid
     FPID=$(cat "$FPIDF" 2>/dev/null)
@@ -410,7 +420,7 @@ while true; do
               "$DATA/logs/panel-port.log" "$DATA/logs/bootclock.log" \
               "$DATA/logs/gnss-sync.log" "$DATA/logs/arp-static.log" \
               "$DATA/logs/faults.log" "$DATA/logs/ptp2sys.log" \
-              "$DATA/logs/ptpgm.log" "$DATA/logs/switch.log" "$DATA/logs/arp-probe.log" \
+              "$DATA/logs/ptpgm.log" "$DATA/logs/cpu-offload.log" "$DATA/logs/switch.log" "$DATA/logs/arp-probe.log" \
               "$DATA/ti/tid.log" "$DATA/ti/update.log" \
               "$DATA/ti/block.log" "$DATA/ti/quarantine.log" "$DATA/ti/engine.log"; do
         [ -f "$LF" ] || continue

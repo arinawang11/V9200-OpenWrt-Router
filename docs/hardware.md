@@ -9,7 +9,7 @@
 | CPU | Intel Atom P5962B（Snow Ridge） | 24C / 48T（部分核被原厂预留隔离，非隔离核可锁 `performance` 2.2GHz） |
 | 内存 | 16 GB（可用约 15.2 GB） | 跑 OpenWrt + 守护 + Web UI + 威胁情报后仅占 ~45% |
 | 存储 | 32 GB M.2 SATA SSD（`TS32GMTS400I`）+ 2 GB USB DOM Flash | `/data` 约 29.2 GB；`/mnt/flash` 位于 DOM 分区，须控制写放大 |
-| 交换芯片 | Intel Snow Ridge IES（PCI `0000:ec:00.0`）+ Marvell 98DX8332 类交换芯片 | `ice_sw 0.15.0_rc5_33` 驱动，由 `HWM.EXE` 经 ushell 管辖物理交换面 |
+| 交换芯片 | **双芯片分工**：`dev=0` Atom P5962B 片上集成交换引擎（PCI `0000:ec:00.0`, `8086:1896`, `E822-X` 交换模式）+ `dev=1` Marvell `98DX8332`（`0000:01:00.0`） | `dev=0` 经 3 组 PHY（共 20 条 SerDes Lane）直连全部 6 个前面板口并与 `dev=1` 经 8×10G（80G）片间互联；`dev=1` 专司机框背板业务槽交换 |
 | 加密加速 | Intel QAT `c4xxx`（`0000:f4:00.0`） | 128 个 VF，可配合 VPN / TLS 卸载 |
 | 授时硬件 | 板载 u-blox M8 GNSS + OCXO + `ptp0` | 接有源 SMA 天线后可作离线 Stratum-1 NTP 源 |
 | 硬件看门狗 | EPLD MMIO `0xFE0BF000` | 往 `0xC8` 交替写 0/1 喂狗，127 分钟不喂触发整机硬复位 |
@@ -21,16 +21,16 @@
 
 | 面板丝印 | 物理形态 | 速率 | 交换机逻辑口 (`lgport`) | 芯片 Block | Linux 接口 | 本方案角色 |
 |---|---|---|---|---|---|---|
-| **ETH1** | SFP28 | 25G / 10G | `10` (`ABIS1_0`) | `(0,0,19)` | `eth19` | **标准 LAN**（`br-lan`，`isolated=on`） |
-| **ETH2** | SFP28 | 25G / 10G | `20` (`ABIS2_0`) | `(0,0,18)` | `eth18` | **标准 LAN**（`br-lan`，`isolated=on`） |
-| **ETH3** | QSFP28 | 100G | `30` (`ABIS3_0`) | `(0,0,7)` | `eth7` | **标准 LAN**（`br-lan`，`isolated=on`） |
-| **ETH4** | QSFP28 | 100G | `40` (`ABIS4_0`) | `(0,0,0)` | `eth100` | **标准 LAN**（`br-lan`，`isolated=on`） |
-| **ETH5** | RJ45 | 1G | `50` (`ABIS5_0`) | `(0,0,16)` | `eth16` → `wan100` | **WAN 上行**（macvlan，与 LAN 双向隔离） |
-| **DBG/LMT** | RJ45 | 1G | `0` (`DEBUG`) | — | `eth1` → `eth0`/`mv-ow` | **带外管理口**（原厂 `192.254.1.16`） |
+| **ETH1** | SFP28 | 25G / 10G | `10` (`ABIS1_0`) | `(0,0,19)` · PHY2 Lane 19 | `eth19` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH2** | SFP28 | 25G / 10G | `20` (`ABIS2_0`) | `(0,0,18)` · PHY2 Lane 18 | `eth18` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH3** | QSFP28 | 100G | `30` (`ABIS3_3`) | `(0,0,4..7)` · PHY0 Lane 4–7 | `eth7` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH4** | QSFP28 | 100G | `40` (`ABIS4_0`) | `(0,0,0..3)` · PHY0 Lane 0–3 | `eth100` | **标准 LAN**（`br-lan`，`isolated=on`） |
+| **ETH5** | RJ45 | 1G | `50` (`ABIS5_0`) | `(0,0,16)` · PHY2 Lane 16 | `eth16` → `wan100` | **WAN 上行**（macvlan，与 LAN 双向隔离） |
+| **DBG/LMT** | RJ45 | 1G | `0` (`DEBUG`) | `(0,0,17)` · PHY2 Lane 17 | `eth1` → `eth0`/`mv-ow` | **带外管理口**（原厂 `192.254.1.16`） |
 | **GNSS** | SMA | — | — | — | `gnsssvinfo.txt` + `ptp0` | 外接有源天线授时 |
 | **USB-C** | USB 3.0 | — | — | — | 纯 Host 口 | 宿主可挂载外部 U 盘/存储 |
 
-> **跨批次提示**：`eth` 编号与 MAC 尾号（IES 端口号 + `0x11`）由板载驱动按固件版本命名。在另一台设备上部署前，请务必通过 `dmesg` 和 `ushell` 核实本机端口映射。
+> **跨批次提示与双芯片拓扑补充**：`eth` 编号与 MAC 尾号（IES 端口号 + `0x11`）由板载驱动按固件版本命名。在另一台设备上部署前，请务必通过 `dmesg`、`/var/lib/logs/BSP/BspMoni.log` 和 `ushell` 核实本机端口映射。片上 `dev=0` 的三组 PHY 分布为：`PHY0`（Lane 0–7）承载 `ETH4`/`ETH3` 两路 100G，`PHY1`（Lane 8–15）作为 8×10G `IC0_P0..P7` 互连至 `dev=1` Marvell `98DX8332`，`PHY2`（Lane 16–19）承载 `ETH5`/`LMT`/`ETH2`/`ETH1`。因此若将单板刷回标准 NIC 模式（仅附着单组 8-lane `PHY0`），`ETH1/ETH2/ETH5/LMT` 及背板互联物理上均无法引出——保留原厂交换面架构仍是全口可用的前提。
 
 ## 3. 25G / 100G 端口架构与性能边界
 

@@ -76,14 +76,17 @@ fi
 say "== 7. 三份副本一致性 =="
 for f in bin/gnss-sync.py bin/clock_probe.py bin/bootclock.sh bin/startup.sh bin/watchdog.sh \
          bin/panel-port.sh bin/setup-host.sh bin/arp-static.sh bin/faultd.py \
-         bin/ptp2sys.py bin/ti_boot.sh bin/tid.py \
+         bin/ptp2sys.py bin/ptpgm.py bin/cpu-offload.py bin/bsp-telemetry.py \
+         bin/ti_boot.sh bin/tid.py \
          pkg/hwm-power/files/hwm-power \
          pkg/webui/www/index.html pkg/webui/www/api/_lib.sh pkg/webui/www/api/logout \
          pkg/webui/www/api/sensors pkg/webui/www/api/ntp pkg/webui/www/api/gnss \
+         pkg/webui/www/api/ocxo pkg/webui/www/api/optical \
          pkg/webui/www/api/network pkg/webui/www/api/arp pkg/webui/www/api/ti \
          pkg/webui/www/api/switch-cfg \
          pkg/webui/www/login.html pkg/webui/www/api/system pkg/webui/www/api/ports \
          pkg/webui/www/api/neigh pkg/webui/www/api/health pkg/webui/www/static/js/app.js \
+         pkg/webui/www/static/css/v9200.css \
          etc/uhttpd/uhttpd.crt etc/webui.pass \
          pkg/gnss-status/luci/htdocs/luci-static/resources/view/gnss-status/status.js; do
     A=$(md5sum "$DATA/$f" 2>/dev/null | cut -d' ' -f1)

@@ -1,0 +1,11 @@
+#!/bin/sh
+# GET /api/optical —— 面板光口 SerDes 与 SFP28/QSFP28 模块 DDM (/data/run/optical.json)
+. "$(dirname "$0")/_lib.sh"
+require_auth
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+if [ -s "$DATA/run/optical.json" ]; then
+    cat "$DATA/run/optical.json"
+else
+    printf '{"available":false,"ports":[]}\n'
+fi

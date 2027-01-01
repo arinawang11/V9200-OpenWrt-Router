@@ -19,9 +19,12 @@ V9200 主板 CMOS 电池耗尽后重启时钟会退回 2021 年，但板载 **u-
 | **PTP (IEEE 1588v2)** | 原生支持（`/dev/ptp0` + 1PPS/ToD） | **已实现、全 LAN 口开箱即用（亚微秒~微秒级 GM）** | 实测 `ice_sw 0.15.0_rc5_33` 交换模式驱动的 `TX_HARDWARE` 寄存器对 Linux 用户态会卡死返回同一旧值，故采用 `br-lan` 内核驱动级 `SOF_TIMESTAMPING_TX/RX_SOFTWARE` + 37s 真 TAI 偏移（时钟已由 `ptp2sys.py` 锁至 GNSS+OCXO 0.2 µs）。实机经 Dell N1548 交换机锁相 Intel 硬件 PTP 网卡（`eno1`），稳态 `master offset` 收敛至 **~0.36 µs**、`path delay ~27.5 µs`、`PHC - UTC = +37.000 s` 精确无误；但未开启交换芯片 1588 TC 驻留修正，达不到电信 G.8275.1 Class-C `<30 ns` 指标。 |
 | **SyncE (G.8261/G.8262)** | 原生支持（Si5381 DPLL + AD9516 + `ice_sw_ae` SyncE IOCTL + `HWM` `synce_clk[0..3]`） | **开源工具不可直接配置（切勿铲掉原系统）** | 注意：**铲掉原系统换主线内核反而会导致业务口 `8086:1896` 与交换芯片全部不可用**。SyncE 硬件（Si5381 与 PHY 恢复时钟选源）完全由原厂闭源 `HWM.EXE` 独占接管，无法用主线 Linux `synce4l` 直接配置；除非在保留原系统前提下调用 `HWM.EXE` 内部私有接口。 |
 
-## 2. 板级硬件监控（`pkg/hwm-power/`）
+## 2. 板级硬件监控与 BSP 只读遥测（`pkg/hwm-power/` + `scripts/monitoring/bsp-telemetry.py`）
 
-- `hwm-power daemon` 运行在 OpenWrt 容器内，经控制通道 `veth` 访问宿主 `192.168.99.1:8068` 的板级 API，定时采集 CPU 温度、AC 输入电压、整机功耗（W）、内存和磁盘占用，并同时提供 LuCI 视图与统一 Web UI 传感器数据源。
+- **`hwm-power daemon`**：运行在 OpenWrt 容器内，经控制通道 `veth` 访问宿主 `192.168.99.1:8068` 的板级 API，定时采集 CPU 温度、AC 输入电压、整机功耗（W）、内存和磁盘占用，并同时提供 LuCI 视图与统一 Web UI 传感器数据源。
+- **`bsp-telemetry.py`**：由宿主 `watchdog.sh` 周期性调用，按文件 `(mtime, size)` 缓存、零写入干扰地解析宿主 `/var/lib/logs/BSP/` 下的现成板级日志并原子输出至 `/data/run/`：
+  - `clockocxolog.txt` → `/data/run/ocxo.json`（UTC 自动换算本地时区，供 `/api/ocxo` 在 **Time / GNSS** 页绘制最近 48 小时 OCXO DAC 调谐值与晶振温度双轴 SVG 曲线）；
+  - `OptMoni.log` + `BspMoni.log` → `/data/run/optical.json`（供 `/api/optical` 在 **Ports** 页展示 `ETH1–ETH4` 的 PHY 通道、SerDes/FEC 模式、模块在位状态、厂商/型号/序列号/介质与实时温度/光功率/偏置电流 DDM，无源 DAC 铜缆自动标注）。
 
 ## 3. 多通道故障自检守护（`scripts/monitoring/faultd.py` + `faultctl`）
 
@@ -45,7 +48,7 @@ V9200 主板 CMOS 电池耗尽后重启时钟会退回 2021 年，但板载 **u-
 ## 5. 自研统一网关 Web 管理台（`pkg/webui/`）
 
 - 纯静态 HTML/CSS/JS + BusyBox Shell CGI（零前端构建步骤、零外部 CDN、零第三方版权图片），由 `startup.sh` 自动部署到容器 `/www2` 并通过 `uhttpd` 对外提供 HTTP/HTTPS 服务。
-- 支持页面：**Dashboard**（系统/资源/传感器/6 口实时速率面板/ARP 邻居与静态绑定）、**Ports**、**Switch**、**Network**、**DHCP**、**Time / GNSS**、**Services**、**Security (Threat Intel)**、**System**（改密、重启、健康明细）。
+- 支持页面：**Dashboard**（系统/资源/传感器/6 口实时速率面板/ARP 邻居与静态绑定）、**Ports**（含 `ETH1–ETH4` 光模块 DDM 与 SerDes 面板）、**Switch**、**Network**（含 WAN DHCP/静态 IP 网页配置）、**DHCP**、**Time / GNSS**（极坐标星空图 + PTP GM + OCXO 48h 双轴趋势图）、**Services**、**Security (Threat Intel)**、**System**（改密、重启、健康明细）。
 - 登录口令以加盐 SHA-256 保存在 `/data/etc/webui.pass`（600 权限）。
 
 ## 6. 核心交换机联动（可选，`scripts/monitoring/switch_*`）

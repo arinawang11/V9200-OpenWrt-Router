@@ -73,9 +73,13 @@ LAN 客户端 -> ETH1..ETH4 -> br-lan (192.168.10.1/24)
   └── 内核协议栈副本 -> /32 无 connected 路由 + rp_filter=1 -> 静默丢弃（不回 TCP RST）
 ```
 
-### 宿主性能调优（`setup-host.sh`）
+### 宿主性能调优与隔离核卸载（`setup-host.sh` + `cpu-offload.py`）
 - 锁定所有非隔离 CPU 核的调频策略为 `performance`（2.2 GHz）；
-- 将 `ice_sw` 六个面板接口的硬中断从 `CPU0` 打散绑定到 `CPU1–CPU6`（`eth19→1, eth16→2, eth18→3, eth7→4, eth100→5, eth1→6`），避免 LAN/WAN/LMT 争抢单核。
+- 宿主机原厂守护会周期性维持 `ice_sw` 面板网卡硬中断在 `CPU 1–5`（`eth19→1, eth16→2, eth18→3, eth7→4, eth100→5`），`cpu-offload.py` 只采集其快照而不与之拉锯；
+- 原厂 CGEL 内核通过 `isolcpus=16-23` 保留了 8 颗隔离物理核，默认 3900+ 基站线程全挤在 `CPU 0–15`，而 `CPU 18–23` 完全空闲。`watchdog.sh` 每轮幂等调用 `cpu-offload.py`，按 CGEL 单核亲和约束（避开 CGEL 对多核孤立掩码过滤导致 `actual` 为空的特性）将路由关键用户态进程分流到零干扰物理核：
+  - **`CPU 21`**：`natd` 用户态 NAT 引擎（独占核心，零基站线程抢占）；
+  - **`CPU 22`**：实时授时专核（`ptpgm.py` / `ptp4l` / `ptp2sys.py` / `ntpd`，与数据面/WebUI 彻底隔离）；
+  - **`CPU 23`**：控制面与监控（`uhttpd` / `dnsmasq` / `faultd.py` / `gnss-sync.py` / `tid.py` / `switch_poll.py`）。
 
 ## 4. 持久化、双备份与 Flash 降磨损机制
 
