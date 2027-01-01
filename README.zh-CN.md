@@ -2,91 +2,99 @@
 
 [English](README.md) | **简体中文**
 
-把一台 **中兴 ZXRAN V9200**（5G BBU 机框 + **VSWD1** Intel Atom P5962B Snow Ridge 主控交换板）改造成长期服役的软路由、离线 Stratum-1 GNSS+OCXO NTP 服务器与统一网关——全程保留原厂固件与内核（`4.19.82-rt30`，未开启 `CONFIG_NETFILTER`），不刷机、不破坏原厂分区，通过 Docker 叠加 **OpenWrt 24.10.8** 运行。
+我手里有台退网的中兴 ZXRAN V9200（1 号槽插的 VSWD1 主控交换板），一直拿它当机柜主力软路由和内网 NTP/PTP 授时源用。整套方案没刷机也没动原厂分区，继续跑原厂 `4.19.82-rt30` 内核（未编 `CONFIG_NETFILTER`），上面套了一个 OpenWrt 24.10.8 容器。
 
-> **v2 生产套件（2027-01-01）**：整理并全量脱敏的真机长期服役通用生产套件（`verify_boot.sh` 65 项全绿）：`wan100` macvlan 用户态 NAT、前面板 **ETH1–ETH4 四口即插即用 LAN**（ASIC 硬件直通 + 软桥端口隔离防回灌）、CGEL 隔离核进程卸载（`CPU 21–23`）、离线 GNSS+OCXO Stratum-1 NTP 与 IEEE 1588v2 PTP Grandmaster、光模块 DDM/SerDes 与 OCXO 48h 曲线遥测、板级传感器与故障守护、无 netfilter 威胁情报拦截与设备隔离、纯开源统一网关 Web 管理台，以及防 Flash 磨损的双备份持久化机制。
+早期的提交记录的是 VLAN 16（`eth16.16`）实验，实测出向被芯片卡死在 27 Mbps。现在主分支上放的是真机长期服役的版本：WAN 走原厂原生 VLAN 100（`wan100` macvlan），前面板 ETH1–ETH4 四个光口做成即插即用 LAN，配合用户态 NAT、GNSS+OCXO 授时和一个自写的轻量 Web 后台。仓库里的真实私网段、口令和个人环境脚本都清干净了，冷重启验收脚本 `verify_boot.sh` 目前 65 项全绿。
 
-## 核心能力一览
+## 这台机器现在跑着什么
 
-| 子系统 | 对应文件 | 核心特点 |
-|---|---|---|
-| **用户态 NAT** | `scripts/host/nat-up.sh` + `nat.py`（或自编译 C 版 `natd`） | 绕开原厂内核无 `CONFIG_NETFILTER` 限制；WAN `/32` + `rp_filter=1` 避免内核误回 RST；自动校验 `ifindex` 与 MAC 不变量；支持 `--forward` 入向 DNAT 端口转发 |
-| **四口即插即用 LAN 与隔离核卸载** | `scripts/host/{panel-port,setup-host}.sh` + `cpu-offload.py` | 将 `ETH1–ETH4`（`eth19`/`eth18`/`eth7`/`eth100`）统一接入 `br-lan` 原厂 VLAN 100 平面，LAN 四口间在交换芯片开启硬件 egress 直通、与 WAN（`ETH5`/lgport 50）双向严格隔离；软桥成员全开 `isolated=on` 根治 CPU0 FDB 回灌毒化；锁定 CPU `performance` 并将 `natd`（`CPU 21`）、授时进程（`CPU 22`）、控制面（`CPU 23`）绑定至 CGEL 零干扰隔离核 |
-| **冷启动自愈与降磨损** | `autostart.sh` + `watchdog.sh` + `startup.sh` + `verify_boot.sh` | 应对原厂 `start_dockerd.sh` 开机清空 `/var/lib/docker`，自动从两份 Flash 备份恢复整卷并每日镜像到 `sda`；日志 copy-truncate 防 FD 断链 + 按小时脏写同步（Flash 写入量降 >99%）；开机 65 项只读验收脚本 |
-| **离线 Stratum-1 NTP & PTP GM** | `scripts/time/*` + `patches/linuxptp-*` + `pkg/gnss-status/` | 板载 u-blox M8 GNSS + OCXO 驯服系统时钟（`ptp2sys.py` + `gnss-sync.py`）、`br-lan` 只读真 TAI IEEE 1588v2 UDPv4 E2E Grandmaster（`ptpgm.py` + `ptp4l`）+ HTTP Date 开机粗对时（`bootclock.sh`）；对外提供 UDP 123 NTP 与全 LAN 口 PTPv2 授时 |
-| **硬件传感、光模块/OCXO 遥测与故障守护** | `pkg/hwm-power/` + `scripts/monitoring/{faultd,bsp-telemetry}.py` | 经板级接口（`:8068`）实时采集 CPU 温度、输入电压/功耗、内存与磁盘；按 mtime 缓存的 BSP 只读解析器导出 `ETH1–ETH4` 光模块 DDM/SerDes（`/api/optical`）与 48h OCXO DAC/温度趋势（`/api/ocxo`）；5s/60s 故障守护统一输出至 Web 顶栏、SSH Banner 与局域网 Syslog |
-| **无 netfilter 安全防护** | `scripts/security/*` | 不依赖 `iptables`，利用内核 `blackhole` 路由（`ip -force -batch` 1–2 秒下发近万条 Spamhaus DROP / Feodo C2 规则）+ DNS Sinkhole + 策略路由单机隔离（`ip rule` + 独立路由表 `300+N`） |
-| **统一网关 Web 管理台** | `pkg/webui/` | 零框架、零第三方版权图片的纯 HTML/CSS/JS + BusyBox CGI：Dashboard、Ports（含光模块 DDM/SerDes）、Switch、Network/ARP/WAN 配置、DHCP、Time/GNSS（极坐标星空图 + PTP GM + OCXO 48h 双轴 SVG 曲线）、Services、Security、System 全覆盖 |
-| **核心交换机联动（可选）** | `scripts/monitoring/switch_{poll,cfgd}.*` | Dell OS6 常驻 Telnet 会话只读采集（不冲爆交换机日志环）+ 写前必备份 `running-config` 的白名单配置下发器，凭据独立存放在 600 权限 `switch.cred` |
+原厂内核没编 netfilter，在 OpenWrt 里装防火墙或 NAT 插件都没用，所以整套东西按宿主和 `--network none` 容器两边分工跑。
 
-## 目录结构
+路由和 NAT 这块：出向流量从 `br-lan` 进 `tun0`，在用户态（`scripts/host/nat-up.sh`、`nat.py`，或自编译的静态 C 版 `natd`）改完源地址和端口，再从 `wan100@eth16`（ETH5）发出去。`wan100` 必须配 `/32` 加 `rp_filter=1`，否则内核看到入向回包找不到本地 socket 会狂回 TCP RST。`nat-up.sh` 每 15 秒核对一次 `ifindex` 和 MAC，防止接口重建后 NAT 变成黑洞；入向端口转发写在 `/data/etc/nat-forward.conf`。LAN 这边（`scripts/host/panel-port.sh`、`setup-host.sh`）把 ETH1–ETH4（`eth19`、`eth18`、`eth7`、`eth100`）全放进 `br-lan`，走芯片原厂 VLAN 100。四口之间开了 ASIC 硬件 egress 直通，和 WAN（ETH5 / `lgport 50`）在硬件层面双向隔开。软桥成员口必须全部用 `ip-full` 打开 `isolated=on`。不设这个位的话，往 ETH2 一插线，软桥会把广播反射回芯片 `CPU0` 毒化 FDB，整个局域网当场断网。
 
-```text
-├── configs/                 # 配置模板（v9200.env、dnsmasq、静态 ARP、DNAT、switch.cred）
-├── docs/                    # 全套中英双语文档（中文 docs/*.md，英文 docs/en/*.md）
-│   ├── architecture.md      # 宿主/容器架构、VLAN 100 + isolated=on 防回灌、隔离核卸载与持久化
-│   ├── hardware.md          # VSWD1 Snow Ridge 双芯片 PHY/Lane 拓扑、NIC 模式边界、QAT 与 VGCd1
-│   ├── natd-internals.md    # 用户态 NAT 原理（/32、rp_filter、ifindex 校验、DNAT）
-│   ├── subsystems.md        # GNSS+OCXO NTP/PTP/SyncE、BSP 光模块/OCXO 遥测、faultd、TI、Web UI
-│   ├── deployment.md        # 完整冷启动部署、SPI 只读冷备与双 Flash 备份手册
-│   ├── field-notes.md       # 现网真机实测与验收记录（verify_boot OK=65 FAIL=0）
-│   ├── troubleshooting.md   # 真实踩坑录（插 ETH2 断网、CGEL 隔离核、ptp4l、ifindex、UTC 等）
-│   └── en/                  # 对应全套英文文档 (English counterparts)
-├── scripts/
-│   ├── host/                # V9200 宿主侧脚本（autostart、watchdog、setup-host、panel-port、nat）
-│   ├── container/           # OpenWrt 容器侧脚本（startup、system-stub、arp-static）
-│   ├── time/                # GNSS + OCXO 授时与开机对时
-│   ├── monitoring/          # faultd、faultctl、可选 Dell OS6 交换机采集/配置守护
-│   └── security/            # 无 netfilter 威胁情报引擎、黑洞路由封禁与设备隔离
-└── pkg/
-    ├── hwm-power/           # 板级功耗/传感器采集包 + LuCI 插件
-    ├── gnss-status/         # GNSS 卫星状态 LuCI 插件
-    └── webui/               # 独立统一网关 Web 管理台（纯 CSS/JS/CGI）
-```
+平时连带一起跑的其他几块东西：
 
-## 刻意不包含的内容
+- 隔离核分流（`scripts/host/cpu-offload.py`）：原厂 CGEL 内核启动带 `isolcpus=16-23`，3900 多个基站线程全挤在 0–15 核，18–23 核基本闲着。脚本用单核绑定把 `natd` 钉在 CPU 21，授时进程钉在 CPU 22，控制面和 WebUI 钉在 CPU 23（CGEL 上给隔离核传多核掩码会被内核过滤为空，只能单核绑）。
+- 离线 Stratum-1 NTP 与 PTP（`scripts/time/`、`patches/linuxptp-4.4-v9200-bridge-tai.patch`、`pkg/gnss-status/`）：这批板子 CMOS 电池基本都饿死了，开机先靠 `bootclock.sh` 抓 HTTP `Date` 头粗对时，等板载 u-blox M8 GNSS + OCXO 锁相后再由 `ptp2sys.py` 照着 `/dev/ptp0` 驯服系统时钟（偏差一般在 0.2–0.7 µs）。容器里 BusyBox `ntpd` 听 UDP 123，宿主 `ptpgm.py` 配打过补丁的 `ptp4l` 在 `br-lan` 上以只读模式对外发真 TAI IEEE 1588v2 PTPv2，不碰 `/dev/ptp0` 频偏。
+- 传感器、光模块和故障守护（`pkg/hwm-power/`、`scripts/monitoring/faultd.py`、`bsp-telemetry.py`）：通过宿主 `:8068` 读市电电压、整机功耗和 CPU 温度；按 `(mtime, size)` 缓存只读解析 `/var/lib/logs/BSP/` 里的日志，在网页上看 ETH1–ETH4 光模块 DDM / SerDes 状态和最近 48 小时 OCXO 曲线；`faultd.py` 定时巡检并同步到网页顶栏、SSH 登录 Banner 和内网 Syslog。
+- 无 iptables 的威胁情报拦截（`scripts/security/`）：每天拉 Spamhaus DROP / Feodo C2 等列表，用 `ip -force -batch` 一两秒灌进内核 `blackhole` 路由（9000 多条），再配 `dnsmasq` 域名黑洞和基于 `ip rule` + 独立路由表 `300+N` 的单机隔离。
+- 独立 Web 管理台（`pkg/webui/`）：纯 HTML/CSS/JS 加 BusyBox CGI，不用前端构建、不引外部 CDN、也不含他厂图标。能看仪表盘、端口（含光模块/SerDes）、可选 Dell OS6 交换机状态（配 600 权限 `switch.cred` 启用）、Network/ARP 和网页改 WAN、DHCP、Time/GNSS（星空图 + PTP GM + OCXO 48h 曲线）、Services、Security 和 System。
+- 冷重启自愈和护盘（`autostart.sh`、`watchdog.sh`、`startup.sh`、`verify_boot.sh`）：原厂 `start_dockerd.sh` 开机有时会清空 `/var/lib/docker`，所以整卷同步了两份到 Flash（`/mnt/flash/autotest/openwrt-backup{,-b}`）外加每天一份到 `sda`。日志改成了 copy-truncate 截断、每小时只同步有更新的文件，免得把 2 GB USB DOM 写穿。
 
-为了保证仓库合法、安全、可复用，本仓库**绝不包含**：
-- 任何中兴或芯片原厂闭源二进制、固件、内核模块、SDK 源码或原厂脚本（`HWM.EXE`、`bsp_shell`、`DenvertonPwrMon` 等）；
-- 任何受 NDA / 保密协议约束的厂商内部文档、机密文档编号、寄存器手册或受版权保护的 PDF 内容（本仓库全部文档均严格基于公开资料与真机实测观察编写）；
-- 第三方大型二进制包（`openwrt-24.10.8-x86-64-rootfs.tar.gz`、`iproute2`、`uloop.so`、或预编译 `natd`；官方 OpenWrt 获取方式见 [docs/deployment.md](docs/deployment.md)，仓库内置 `scripts/host/nat.py` 可直接作为 Python 回退实现）；
-- 个人环境的运营商/校园网认证脚本、明文口令/哈希、真实私网拓扑、设备 MAC 表与 TLS 密钥。
+## 怎么装
 
-## 快速开始（接 LMT 一键部署 → 插 LAN 口像路由器一样网页配置）
+不用手工一个个拷脚本。找根网线插到前面板 **LMT 口**（`192.254.1.16`，电脑配 `192.254.1.10/16`）直接跑安装器就行，原厂 LMT 地址全程不会动，留着当救砖退路。
 
-不需要手动拷贝几十个脚本或逐条敲 Docker 命令。只需要用网线直连 V9200 前面板 **LMT 管理口（`192.254.1.16`）** 跑完一站式安装，之后就能把网线插到前面板任意 LAN 口，打开浏览器像普通路由器一样设置上网。
+### 新机还没联网（先在电脑上打离线包）
 
-### 方式一：全离线一键打包 + LMT 推送（推荐，适合新机还没联网）
-
-1. **先在有网的电脑上**克隆仓库并运行打包脚本（自动拉取官方 OpenWrt `24.10.8` rootfs + `ip-full` + `uloop.so`，生成约 6 MB 的单文件离线包）：
-   ```sh
-   git clone https://github.com/arinawang11/V9200-OpenWrt-Router.git
-   cd V9200-OpenWrt-Router
-   sh scripts/host/prepare-bundle.sh
-   ```
-2. **把电脑网线接到 V9200 的 LMT 口**（电脑 IP 设为 `192.254.1.10/16`），上传并一键部署：
-   ```sh
-   scp v9200-offline-bundle.tar.gz root@192.254.1.16:/tmp/
-   ssh root@192.254.1.16 'tar -xzf /tmp/v9200-offline-bundle.tar.gz -C /tmp && sh /tmp/v9200-openwrt-router/install.sh'
-   ```
-   > 也可以直接在电脑上一步推装：`sh scripts/host/prepare-bundle.sh --deploy root@192.254.1.16 -- --yes`（全自动默认值：LAN `192.168.10.1/24`、WAN `DHCP`、管理台初始账密 `admin` / `v9200admin`；全程绝不改动原厂 LMT `192.254.1.16` 退路）。
-
-### 方式二：已在 V9200 宿主上（已联网或已有本地 rootfs）
+在有网的电脑上（Linux / macOS / Windows Git Bash）跑一下打包脚本，它会自动拉取官方 OpenWrt `24.10.8` rootfs、`ip-full` 和 `uloop.so`，打成一个大约 6 MB 的包：
 
 ```sh
-sh install.sh          # 交互向导（一路回车即用开箱默认值）
-# 或零交互一键装：sh install.sh --yes --admin-pass YourStrongPass
+git clone https://github.com/arinawang11/V9200-OpenWrt-Router.git
+cd V9200-OpenWrt-Router
+sh scripts/host/prepare-bundle.sh
 ```
 
-### 装完后，像买来的路由器一样直接用
+把网线插回 V9200 的 LMT 口，传上去跑 `install.sh`（也可以直接在上面那步加 `--deploy root@192.254.1.16 -- --yes` 一步推完）：
 
-1. **将电脑或交换机插到前面板任意 LAN 口（`ETH1` / `ETH2` / `ETH3` / `ETH4`）**，自动通过 DHCP 获取 `192.168.10.100–200` 地址；
-2. **浏览器打开 `http://192.168.10.1`（或 `https://192.168.10.1`）**，用 `admin` 和初始密码登录；
-3. **将光猫/上级网线插入 `ETH5`（WAN）**，直接在网页 **Network → WAN 上网设置** 里切换 **DHCP / 静态 IP + DNS + MTU**（保存后 15 秒内自动重载 NAT 并同步双 Flash 备份），在 **System** 页修改登录密码，在 **DHCP / Dashboard / Time / Security** 页管理租约、静态 ARP、GNSS 授时和威胁情报防护；
-4. 冷重启后在宿主执行 `sh /var/lib/docker/volumes/openwrt-data/_data/bin/verify_boot.sh` 即可一键复核全套状态。
+```sh
+scp v9200-offline-bundle.tar.gz root@192.254.1.16:/tmp/
+ssh root@192.254.1.16 'tar -xzf /tmp/v9200-offline-bundle.tar.gz -C /tmp && sh /tmp/v9200-openwrt-router/install.sh'
+```
 
-> 首次折腾不同批次 VSWD1 单板前，建议先扫一眼 [docs/hardware.md](docs/hardware.md) 核对网口编号；详细手工部署与定制说明见 [docs/deployment.md](docs/deployment.md)。
+加 `--yes` 会直接按默认值装：LAN `192.168.10.1/24`、WAN `DHCP`、网页初始账密 `admin` / `v9200admin`。
+
+### V9200 宿主已经能联网
+
+```sh
+sh install.sh
+# 或者跳过交互直接用默认配置：
+sh install.sh --yes --admin-pass YourStrongPass
+```
+
+### 装完以后
+
+1. 电脑或交换机随便插前面板 `ETH1`–`ETH4` 哪个口，DHCP 会分 `192.168.10.100–200`。
+2. 浏览器打开 `http://192.168.10.1`（或 HTTPS），用 `admin` 登录。
+3. 上级网线插进 `ETH5`，到 **Network** 页改 DHCP 或静态 IP/DNS/MTU，再去 **System** 页把默认密码改了。
+4. 断电重启后想确认有没有哪项没起来，在宿主跑一遍 `sh /var/lib/docker/volumes/openwrt-data/_data/bin/verify_boot.sh` 就能看到明细。
+
+不同批次 VSWD1 或不同固件版本，`eth` 编号有可能不一样。动手前最好对照 [docs/hardware.md](docs/hardware.md) 看一眼本机 `dmesg`；想手工一步步折腾的话看 [docs/deployment.md](docs/deployment.md)。
+
+## 目录里放了什么
+
+```text
+├── install.sh               # 宿主侧安装向导（支持交互和 --yes）
+├── configs/                 # 配置模板（v9200.env、dnsmasq、静态 ARP、DNAT、ptp4l、switch.cred）
+├── patches/                 # linuxptp 4.4 补丁（给 br-lan 软件时间戳注入真 TAI）
+├── docs/                    # 中英双语文档（中文在 docs/*.md，英文在 docs/en/*.md）
+│   ├── architecture.md      # 宿主/容器架构、VLAN 100 + isolated=on 防回灌、CPU 21–23 分流
+│   ├── hardware.md          # VSWD1 双交换芯片 PHY/Lane 拓扑、NIC 模式局限、QAT、VGCd1
+│   ├── natd-internals.md    # 为什么必须 /32 + rp_filter=1、ifindex 校验、DNAT
+│   ├── subsystems.md        # GNSS+OCXO NTP/PTP/SyncE 边界、BSP 遥测、faultd、TI、Web UI
+│   ├── deployment.md        # 手工部署、SPI 只读冷备、双 Flash 备份与回滚
+│   ├── field-notes.md       # 历次真机验收记录（verify_boot OK=65 FAIL=0）
+│   ├── troubleshooting.md   # 踩过的坑（插 ETH2 断网、CGEL 隔离核、ptp4l、ifindex、UTC 等）
+│   └── en/                  # 对应英文版
+├── scripts/
+│   ├── host/                # autostart、watchdog、setup-host、panel-port、nat、cpu-offload、verify_boot
+│   ├── container/           # startup、system-stub、arp-static、persist-root-hash
+│   ├── time/                # gnss-sync、ptp2sys、ptpgm、bootclock
+│   ├── monitoring/          # faultd、faultctl、bsp-telemetry、可选 Dell OS6 交换机脚本
+│   └── security/            # 无 netfilter 的黑洞路由与单机隔离脚本
+└── pkg/
+    ├── hwm-power/           # 板级功耗采集 + LuCI 页面
+    ├── gnss-status/         # GNSS 状态 LuCI 页面
+    └── webui/               # 独立 Web 管理台（HTML/CSS/JS + BusyBox CGI）
+```
+
+## 仓库里没有放什么
+
+- 没有中兴或芯片原厂的二进制、固件、内核模块、SDK 源码和原厂脚本（`HWM.EXE`、`bsp_shell` 等）。
+- 没有受 NDA 约束的厂商内部文档、文档编号、寄存器手册或 PDF 摘录，文档内容全部来自公开规格和真机实测。
+- 没有打包官方大文件或编译好的二进制（`openwrt-24.10.8-x86-64-rootfs.tar.gz`、`ip-full`、`uloop.so`、C 版 `natd`）；`prepare-bundle.sh` 会从 OpenWrt 官方现下，没编译 `natd` 时自带的 `scripts/host/nat.py` 也能直接跑。
+- 没有个人环境的运营商/校园网认证脚本、口令、真实私网 IP、MAC 表和 TLS 密钥。
 
 ## 协议
 
-本仓库全部自研脚本、Web 管理台与文档均采用 [MIT License](LICENSE) 开源。
+MIT（[LICENSE](LICENSE)）。
