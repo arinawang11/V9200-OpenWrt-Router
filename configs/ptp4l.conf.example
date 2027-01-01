@@ -1,0 +1,31 @@
+# IEEE 1588v2 PTP Grandmaster configuration for ZTE V9200 (br-lan)
+# Launched by scripts/time/ptpgm.py inside the OpenWrt container netns with:
+#   PTP4L_ALLOW_BRIDGE_SW=1 PTP4L_SW_TAI_OFFSET=37
+#
+# CRITICAL: free_running=1 + serverOnly=1 + clock_servo=nullf ensures ptp4l
+# NEVER adjusts /dev/ptp0 or CLOCK_REALTIME (owned by HWM.EXE + ptp2sys.py).
+
+[global]
+free_running            1
+serverOnly              1
+clock_servo             nullf
+time_stamping           software
+network_transport       UDPv4
+delay_mechanism         E2E
+domainNumber            0
+priority1               64
+priority2               128
+clockClass              6
+clockAccuracy           0x25
+offsetScaledLogVariance 0xffff
+timeSource              0x20
+utc_offset              37
+logAnnounceInterval     1
+logSyncInterval         0
+logMinDelayReqInterval  0
+announceReceiptTimeout  3
+tx_timestamp_timeout    50
+uds_address             /var/run/ptp4l
+uds_ro_address          /var/run/ptp4lro
+
+[br-lan]

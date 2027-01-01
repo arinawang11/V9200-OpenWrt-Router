@@ -41,11 +41,35 @@ if [ -s "$PF" ]; then
     fi
 fi
 
+# 读取宿主 ptpgm.py IEEE 1588v2 Grandmaster 快照 (/data/run/ptpgm.json)
+GMF=$DATA/run/ptpgm.json
+GM_RUN=false; GM_CLS=0; GM_ID=""; GM_TR=""; GM_IF=""; GM_DOM=0; GM_MC=""; GM_ST=""; GM_TRC=false
+if [ -s "$GMF" ]; then
+    GMTS=$(sed -n 's/.*"ts":[ ]*\([0-9]*\).*/\1/p' "$GMF" | head -1)
+    if [ -n "$GMTS" ] && [ $((TS - GMTS)) -le 120 ]; then
+        GMR=$(sed -n 's/.*"running":[ ]*\([a-z]*\).*/\1/p' "$GMF" | head -1)
+        if [ "$GMR" = "true" ]; then
+            GM_RUN=true
+            GM_CLS=$(sed -n 's/.*"clock_class":[ ]*\([0-9]*\).*/\1/p' "$GMF" | head -1)
+            GM_ID=$(sed -n 's/.*"gm_id":[ ]*"\([^"]*\)".*/\1/p' "$GMF" | head -1)
+            GM_TR=$(sed -n 's/.*"transport":[ ]*"\([^"]*\)".*/\1/p' "$GMF" | head -1)
+            GM_IF=$(sed -n 's/.*"iface":[ ]*"\([^"]*\)".*/\1/p' "$GMF" | head -1)
+            GM_DOM=$(sed -n 's/.*"domain":[ ]*\([0-9]*\).*/\1/p' "$GMF" | head -1)
+            GM_MC=$(sed -n 's/.*"mcast":[ ]*"\([^"]*\)".*/\1/p' "$GMF" | head -1)
+            GM_ST=$(sed -n 's/.*"state_label":[ ]*"\([^"]*\)".*/\1/p' "$GMF" | head -1)
+            GM_TRV=$(sed -n 's/.*"traceable":[ ]*\([a-z]*\).*/\1/p' "$GMF" | head -1)
+            [ "$GM_TRV" = "true" ] && GM_TRC=true
+        fi
+    fi
+fi
+
 SRV="192.168.10.1"
 
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 printf '{"now":%s,"ts":%s,"service":%s,"server":%s,"gnss_online":%s,"gnss_fix":%s,"gnss_sats":%s,"gnss_offset":%s,"gnss_age":%s,' \
     "$(jstr "$NOW")" "$TS" "$(jstr "$SVC")" "$(jstr "$SRV")" \
     "$([ "$GON" = "true" ] && echo true || echo false)" "${GFIX:-0}" "${GSATS:-0}" "${GOFF:-0}" "${GAGE:-0}"
-printf '"ptp_online":%s,"ptp_locked":%s,"ptp_offset_us":%s,"ptp_freq_ppm":%s,"ptp_age":%s,"ptp_source":%s}\n' \
+printf '"ptp_online":%s,"ptp_locked":%s,"ptp_offset_us":%s,"ptp_freq_ppm":%s,"ptp_age":%s,"ptp_source":%s,' \
     "$PTP_ON" "$PTP_LOCK" "$PTP_OFF" "$PTP_FREQ" "$PTP_AGE" "$(jstr "$PTP_SRC")"
+printf '"ptpgm_running":%s,"ptpgm_class":%s,"ptpgm_id":%s,"ptpgm_transport":%s,"ptpgm_iface":%s,"ptpgm_domain":%s,"ptpgm_mcast":%s,"ptpgm_state":%s,"ptpgm_traceable":%s}\n' \
+    "$GM_RUN" "${GM_CLS:-0}" "$(jstr "$GM_ID")" "$(jstr "$GM_TR")" "$(jstr "$GM_IF")" "${GM_DOM:-0}" "$(jstr "$GM_MC")" "$(jstr "$GM_ST")" "$GM_TRC"

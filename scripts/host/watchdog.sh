@@ -258,6 +258,15 @@ while true; do
         fi
     fi
 
+    # IEEE 1588v2 PTP Grandmaster 守护 (ptpgm.py: 只读 PHC 锁相态, 对 br-lan 全 LAN 口发 UDPv4 E2E)
+    GPMPID=$(cat /var/run/ptpgm.pid 2>/dev/null)
+    if [ -z "$GPMPID" ] || ! kill -0 "$GPMPID" 2>/dev/null; then
+        if [ -f "$DATA/bin/ptpgm.py" ] && [ -x "$DATA/bin/ptp4l" ] && [ -f "$DATA/etc/ptp4l.conf" ] && [ -x /usr/bin/python2 ]; then
+            setsid /usr/bin/python2 -u "$DATA/bin/ptpgm.py" >/dev/null 2>&1 </dev/null &
+            log "ptpgm 未运行 (pidfile='$GPMPID'), 已重新拉起"
+        fi
+    fi
+
     # 故障检测/广播守护 faultd (2026-11-02): 网页故障条与 ssh banner 的唯一数据源
     FPIDF=$DATA/run/faultd.pid
     FPID=$(cat "$FPIDF" 2>/dev/null)
@@ -326,9 +335,9 @@ while true; do
             fi
         done
     fi
-    # 入向端口转发与主配置文件 (v9200.env / dnsmasq-lan.conf) 同理: Web UI 修改后
-    # 只写 $DATA/etc, 这里自动镜像到双 Flash 备份，重启不丢。
-    for CFGF in etc/nat-forward.conf etc/v9200.env etc/dnsmasq-lan.conf; do
+    # 入向端口转发与主配置文件 (v9200.env / dnsmasq-lan.conf / ptp4l.conf) 同理:
+    # 修改后自动镜像到双 Flash 备份，重启不丢。
+    for CFGF in etc/nat-forward.conf etc/v9200.env etc/dnsmasq-lan.conf etc/ptp4l.conf; do
         CFGS=$DATA/$CFGF
         [ -f "$CFGS" ] || continue
         for B in "$BK1" "$BK2"; do
@@ -401,7 +410,7 @@ while true; do
               "$DATA/logs/panel-port.log" "$DATA/logs/bootclock.log" \
               "$DATA/logs/gnss-sync.log" "$DATA/logs/arp-static.log" \
               "$DATA/logs/faults.log" "$DATA/logs/ptp2sys.log" \
-              "$DATA/logs/switch.log" "$DATA/logs/arp-probe.log" \
+              "$DATA/logs/ptpgm.log" "$DATA/logs/switch.log" "$DATA/logs/arp-probe.log" \
               "$DATA/ti/tid.log" "$DATA/ti/update.log" \
               "$DATA/ti/block.log" "$DATA/ti/quarantine.log" "$DATA/ti/engine.log"; do
         [ -f "$LF" ] || continue

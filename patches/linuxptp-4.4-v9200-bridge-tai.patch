@@ -1,0 +1,58 @@
+diff --git a/clock.c b/clock.c
+index 863e9d8..23ed239 100644
+--- a/clock.c
++++ b/clock.c
+@@ -1195,9 +1195,14 @@ struct clock *clock_create(enum clock_type type, struct config *config,
+ 		interface_get_tsinfo(iface);
+ 		if (interface_tsinfo_valid(iface) &&
+ 				!interface_tsmodes_supported(iface, required_modes)) {
+-			pr_err("interface '%s' does not support requested timestamping mode",
+-					interface_name(iface));
+-			return NULL;
++			if (timestamping == TS_SOFTWARE && getenv("PTP4L_ALLOW_BRIDGE_SW")) {
++				pr_notice("interface '%s': allowing bridge SW timestamping (PTP4L_ALLOW_BRIDGE_SW)",
++					  interface_name(iface));
++			} else {
++				pr_err("interface '%s' does not support requested timestamping mode",
++						interface_name(iface));
++				return NULL;
++			}
+ 		}
+ 	}
+ 
+@@ -1295,7 +1300,8 @@ struct clock *clock_create(enum clock_type type, struct config *config,
+ 
+ 	if (c->free_running) {
+ 		c->clkid = CLOCK_INVALID;
+-		if (timestamping == TS_SOFTWARE || timestamping == TS_LEGACY_HW) {
++		if ((timestamping == TS_SOFTWARE || timestamping == TS_LEGACY_HW) &&
++		    !getenv("PTP4L_SW_TAI_OFFSET")) {
+ 			c->utc_timescale = 1;
+ 		}
+ 	} else if (phc_index >= 0) {
+diff --git a/sk.c b/sk.c
+index aadb237..24b1b17 100644
+--- a/sk.c
++++ b/sk.c
+@@ -492,9 +492,19 @@ int sk_receive(int fd, void *buf, int buflen,
+ 	}
+ 
+ 	switch (hwts->type) {
+-	case TS_SOFTWARE:
+-		hwts->ts = timespec_to_tmv(ts[0]);
++	case TS_SOFTWARE: {
++		struct timespec sw_ts = ts[0];
++		static int tai_off = -1;
++		if (tai_off < 0) {
++			const char *e = getenv("PTP4L_SW_TAI_OFFSET");
++			tai_off = e ? atoi(e) : 0;
++		}
++		if (tai_off > 0) {
++			sw_ts.tv_sec += tai_off;
++		}
++		hwts->ts = timespec_to_tmv(sw_ts);
+ 		break;
++	}
+ 	case TS_HARDWARE:
+ 	case TS_ONESTEP:
+ 	case TS_P2P1STEP:

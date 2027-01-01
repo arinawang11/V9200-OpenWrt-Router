@@ -1388,9 +1388,18 @@ function loadTime() {
         var satMetaTxt = '峰值 ' + ((g && g.cno_max) || 0) + ' dBHz' +
                          (constArr.length ? ' · ' + constArr.join(' · ') : '');
 
+        var gmOn = !!n.ptpgm_running;
+        var gmCls = !gmOn ? 'pm-down' : (n.ptpgm_traceable ? 'pm-up' : 'pm-warn');
+        var gmSt = !gmOn ? '未运行' : ('Class ' + (n.ptpgm_class || 248));
+        var gmMain = gmOn ? (esc(n.ptpgm_transport || 'UDPv4 E2E') + ' · D' + (n.ptpgm_domain || 0)) : '—';
+        var gmMeta = gmOn
+            ? ('<span title="GM ID: ' + esc(n.ptpgm_id || '-') + '">' + esc(n.ptpgm_iface || 'br-lan') + ' · ' + esc(n.ptpgm_mcast || '224.0.1.129') + '</span>')
+            : '—';
+
         var cards =
             tmTile('NTP 服务', 'UDP 123', ntpUp ? 'pm-up' : 'pm-down',
                    ntpUp ? '运行中' : '未运行', esc(n.now), esc(n.server) + ':123') +
+            tmTile('PTP GM', 'IEEE 1588v2', gmCls, gmSt, gmMain, gmMeta) +
             tmTile('OCXO + GNSS', 'PHC', ptpCls, ptpSt, ptpMain, ptpMeta) +
             tmTile('GNSS 接收机', 'u-blox M8', gnssCls, gnssSt, gnssMain, gnssMeta) +
             tmTile('卫星信号', '解算 / 可见', satCls,
